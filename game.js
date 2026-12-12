@@ -1,20 +1,16 @@
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
 
-const VW = 320;                        // screen width (4)
-const VH = 240;                        // screen height (3)
-const world = { w: 4800, h: 4800 };
+const VW = 640, VH = 480;
+const world = { w: MAP[0].length * TILE, h: MAP.length * TILE };
 
-const player = { x: world.w / 2, y: world.h / 2, r: 14, speed: 4 };
+const player = { x: 2.5 * TILE, y: 1.5 * TILE, r: 34, speed: 8 };
 const camera = { x: 0, y: 0 };
-
 const keys = { up: false, down: false, left: false, right: false };
 
 const keyMap = {
-  ArrowUp: "up", w: "up",
-  ArrowDown: "down", s: "down",
-  ArrowLeft: "left", a: "left",
-  ArrowRight: "right", d: "right",
+  ArrowUp: "up", w: "up", ArrowDown: "down", s: "down",
+  ArrowLeft: "left", a: "left", ArrowRight: "right", d: "right",
 };
 
 window.addEventListener("keydown", (e) => {
@@ -36,57 +32,52 @@ window.addEventListener("keyup", (e) => {
   btn.addEventListener("mouseleave", release);
 });
 
-function update() {
-  if (keys.up) player.y -= player.speed;
-  if (keys.down) player.y += player.speed;
-  if (keys.left) player.x -= player.speed;
-  if (keys.right) player.x += player.speed;
+function tileAt(col, row) {
+  const ch = (MAP[row] || "")[col];
+  return TILES[ch] || TILES["#"]; // outside the map = blocked
+}
 
-  player.x = Math.max(player.r, Math.min(world.w - player.r, player.x));
-  player.y = Math.max(player.r, Math.min(world.h - player.r, player.y));
+function blocked(x, y) {
+  const r = player.r;
+  const pts = [[x - r, y - r], [x + r, y - r], [x - r, y + r], [x + r, y + r]];
+  return pts.some(([px, py]) =>
+    tileAt(Math.floor(px / TILE), Math.floor(py / TILE)).solid);
+}
+
+function update() {
+  let dx = 0, dy = 0;
+  if (keys.left) dx -= player.speed;
+  if (keys.right) dx += player.speed;
+  if (keys.up) dy -= player.speed;
+  if (keys.down) dy += player.speed;
+
+  if (!blocked(player.x + dx, player.y)) player.x += dx;
+  if (!blocked(player.x, player.y + dy)) player.y += dy;
 
   camera.x = Math.max(0, Math.min(world.w - VW, player.x - VW / 2));
   camera.y = Math.max(0, Math.min(world.h - VH, player.y - VH / 2));
 }
 
 function draw() {
-  ctx.fillStyle = "#2e7d32";
+  ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, VW, VH);
 
-  ctx.save();
-  ctx.translate(-camera.x, -camera.y);
-
-  const grid = 80;
-  ctx.strokeStyle = "rgba(255,255,255,0.15)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let x = Math.floor(camera.x / grid) * grid; x <= camera.x + VW; x += grid) {
-    ctx.moveTo(x, camera.y);
-    ctx.lineTo(x, camera.y + VH);
+  const c0 = Math.floor(camera.x / TILE), c1 = Math.ceil((camera.x + VW) / TILE);
+  const r0 = Math.floor(camera.y / TILE), r1 = Math.ceil((camera.y + VH) / TILE);
+  for (let r = r0; r < r1; r++) {
+    for (let c = c0; c < c1; c++) {
+      ctx.fillStyle = tileAt(c, r).color;
+      ctx.fillRect(Math.round(c * TILE - camera.x), Math.round(r * TILE - camera.y), TILE, TILE);
+    }
   }
-  for (let y = Math.floor(camera.y / grid) * grid; y <= camera.y + VH; y += grid) {
-    ctx.moveTo(camera.x, y);
-    ctx.lineTo(camera.x + VW, y);
-  }
-  ctx.stroke();
-
-  ctx.strokeStyle = "#fff";
-  ctx.lineWidth = 6;
-  ctx.strokeRect(0, 0, world.w, world.h);
 
   ctx.beginPath();
-  ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+  ctx.arc(player.x - camera.x, player.y - camera.y, player.r, 0, Math.PI * 2);
   ctx.fillStyle = "#e53935";
   ctx.fill();
   ctx.strokeStyle = "#fff";
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 3;
   ctx.stroke();
-
-  ctx.restore();
-
-  ctx.fillStyle = "#fff";
-  ctx.font = "12px monospace";
-  ctx.fillText(Math.round(player.x) + ", " + Math.round(player.y), 8, 16);
 }
 
 function loop() {
@@ -94,9 +85,6 @@ function loop() {
   draw();
   requestAnimationFrame(loop);
 }
-
 loop();
 
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("sw.js");
-}
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
