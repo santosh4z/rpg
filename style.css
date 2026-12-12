@@ -1,22 +1,22 @@
-body {
+html, body {
+  height: 100%;
   margin: 0;
+}
+
+body {
   background: #111;
   color: #fff;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  gap: 16px;
-  padding-top: 12px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px;
+  box-sizing: border-box;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-}
-
-canvas {
-  width: min(92vw, 360px);
-  height: auto;
-  image-rendering: pixelated;
-  background: #000;
+  overflow: hidden;
 }
 
 #controls {
@@ -24,6 +24,8 @@ canvas {
   flex-direction: column;
   align-items: center;
   gap: 8px;
+  align-self: flex-end;
+  flex-shrink: 0;
 }
 
 .row {
@@ -31,10 +33,18 @@ canvas {
   gap: 8px;
 }
 
+canvas {
+  width: min(calc(100vw - 240px), calc((100dvh - 16px) * 4 / 3));
+  height: auto;
+  aspect-ratio: 4 / 3;
+  image-rendering: pixelated;
+  background: #000;
+}
+
 button {
-  width: 68px;
-  height: 68px;
-  font-size: 28px;
+  width: 64px;
+  height: 64px;
+  font-size: 26px;
   border: none;
   border-radius: 14px;
   background: #333;
