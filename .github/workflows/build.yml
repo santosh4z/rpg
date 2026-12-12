@@ -26,7 +26,7 @@ jobs:
       - name: Copy game files
         run: |
           mkdir -p www
-          cp index.html style.css game.js manifest.json sw.js icon.svg www/
+          cp index.html style.css mapdata.js map.js game.js manifest.json sw.js icon.svg www/
 
       - name: Create Android project
         run: |
@@ -36,8 +36,6 @@ jobs:
       - name: Force landscape
         run: |
           sed -i 's/<activity/<activity android:screenOrientation="landscape"/' android/app/src/main/AndroidManifest.xml
-          cd android
-          chmod +x gradlew
 
       - name: Build APK
         run: |
