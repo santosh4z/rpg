@@ -1,11 +1,11 @@
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
 
-// Map: the walkable box
-const map = { x: 40, y: 40, w: 240, h: 240 };
+const VIEW = 320;                      // screen size (canvas)
+const world = { w: 4800, h: 4800 };    // map is 20x bigger
 
-// Player: a ball
-const player = { x: 160, y: 160, r: 14, speed: 2.5 };
+const player = { x: world.w / 2, y: world.h / 2, r: 14, speed: 4 };
+const camera = { x: 0, y: 0 };
 
 const keys = { up: false, down: false, left: false, right: false };
 
@@ -41,19 +41,44 @@ function update() {
   if (keys.left) player.x -= player.speed;
   if (keys.right) player.x += player.speed;
 
-  player.x = Math.max(map.x + player.r, Math.min(map.x + map.w - player.r, player.x));
-  player.y = Math.max(map.y + player.r, Math.min(map.y + map.h - player.r, player.y));
+  // Keep the ball inside the world
+  player.x = Math.max(player.r, Math.min(world.w - player.r, player.x));
+  player.y = Math.max(player.r, Math.min(world.h - player.r, player.y));
+
+  // Camera follows the ball, stops at the map edges
+  camera.x = Math.max(0, Math.min(world.w - VIEW, player.x - VIEW / 2));
+  camera.y = Math.max(0, Math.min(world.h - VIEW, player.y - VIEW / 2));
 }
 
 function draw() {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-
+  // Grass
   ctx.fillStyle = "#2e7d32";
-  ctx.fillRect(map.x, map.y, map.w, map.h);
-  ctx.strokeStyle = "#fff";
-  ctx.lineWidth = 3;
-  ctx.strokeRect(map.x, map.y, map.w, map.h);
+  ctx.fillRect(0, 0, VIEW, VIEW);
 
+  ctx.save();
+  ctx.translate(-camera.x, -camera.y);
+
+  // Grid lines every 80px so you can see movement
+  const grid = 80;
+  ctx.strokeStyle = "rgba(255,255,255,0.15)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = Math.floor(camera.x / grid) * grid; x <= camera.x + VIEW; x += grid) {
+    ctx.moveTo(x, camera.y);
+    ctx.lineTo(x, camera.y + VIEW);
+  }
+  for (let y = Math.floor(camera.y / grid) * grid; y <= camera.y + VIEW; y += grid) {
+    ctx.moveTo(camera.x, y);
+    ctx.lineTo(camera.x + VIEW, y);
+  }
+  ctx.stroke();
+
+  // Map border
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(0, 0, world.w, world.h);
+
+  // Player ball
   ctx.beginPath();
   ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
   ctx.fillStyle = "#e53935";
@@ -61,6 +86,13 @@ function draw() {
   ctx.strokeStyle = "#fff";
   ctx.lineWidth = 2;
   ctx.stroke();
+
+  ctx.restore();
+
+  // Position text
+  ctx.fillStyle = "#fff";
+  ctx.font = "12px monospace";
+  ctx.fillText(Math.round(player.x) + ", " + Math.round(player.y), 8, 16);
 }
 
 function loop() {
