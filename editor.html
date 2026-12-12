@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Map Editor</title>
+  <link rel="stylesheet" href="editor.css">
+</head>
+<body>
+  <div id="bar">
+    <div id="tiles"></div>
+    <div id="actions">
+      <button id="mode">Mode: Paint</button>
+      <button id="zoom">Zoom</button>
+      <button id="copy">Copy map</button>
+      <button id="reset">Reset</button>
+    </div>
+  </div>
+  <div id="wrap"><canvas id="ed"></canvas></div>
+  <textarea id="out" hidden></textarea>
+
+  <script src="mapdata.js"></script>
+  <script src="map.js"></script>
+  <script src="editor.js"></script>
+</body>
+</html>
