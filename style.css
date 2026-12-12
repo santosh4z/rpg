@@ -1,0 +1,46 @@
+body {
+  margin: 0;
+  background: #111;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding-top: 12px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+canvas {
+  width: min(92vw, 360px);
+  height: auto;
+  image-rendering: pixelated;
+  background: #000;
+}
+
+#controls {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+}
+
+button {
+  width: 68px;
+  height: 68px;
+  font-size: 28px;
+  border: none;
+  border-radius: 14px;
+  background: #333;
+  color: #fff;
+}
+
+button:active {
+  background: #666;
+}
