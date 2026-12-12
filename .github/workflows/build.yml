@@ -33,6 +33,12 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      - name: Force landscape
+        run: |
+          sed -i 's/<activity/<activity android:screenOrientation="landscape"/' android/app/src/main/AndroidManifest.xml
+          cd android
+          chmod +x gradlew
+
       - name: Build APK
         run: |
           cd android
