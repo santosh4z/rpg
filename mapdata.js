@@ -1,0 +1,1 @@
+const MAPDATA = null;
