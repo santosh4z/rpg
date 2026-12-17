@@ -15,12 +15,15 @@ function load() {
 }
 let data = load();
 
+// Letter at a map position (undefined outside the map)
+const getCh = (c, r) => (data[r] || [])[c];
+
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(data.map((r) => r.join("")))); } catch (e) {}
 }
 
 function drawCell(c, r) {
-  drawTile(g, TILES[data[r][c]] || TILES["#"], c * cell, r * cell, cell);
+  drawTile(g, TILES[data[r][c]] || TILES["#"], c * cell, r * cell, cell, c, r, getCh);
   g.strokeStyle = "rgba(255,255,255,0.12)";
   g.strokeRect(c * cell, r * cell, cell, cell);
 }
@@ -64,7 +67,12 @@ function paint(e) {
   if (c < 0 || r < 0 || c >= COLS || r >= ROWS) return;
   if (data[r][c] === current) return;
   data[r][c] = current;
-  drawCell(c, r);
+  // redraw this tile and its neighbors (rounded corners depend on them)
+  for (let dr = -1; dr <= 1; dr++)
+    for (let dc = -1; dc <= 1; dc++) {
+      const cc = c + dc, rr = r + dr;
+      if (cc >= 0 && rr >= 0 && cc < COLS && rr < ROWS) drawCell(cc, rr);
+    }
 }
 cv.addEventListener("pointerdown", (e) => { down = true; paint(e); });
 cv.addEventListener("pointermove", (e) => { if (down) paint(e); });
