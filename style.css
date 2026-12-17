@@ -7,38 +7,38 @@ body {
   background: #111;
   color: #fff;
   display: flex;
-  flex-direction: row;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px;
-  box-sizing: border-box;
+  justify-content: center;
+  overflow: hidden;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-  overflow: hidden;
 }
 
+/* Game screen: centered, 4:3, as big as fits */
+canvas {
+  width: min(100vw, calc(100dvh * 4 / 3));
+  height: auto;
+  aspect-ratio: 4 / 3;
+  image-rendering: pixelated;
+  background: #000;
+}
+
+/* D-pad floats at the bottom left */
 #controls {
+  position: fixed;
+  left: calc(16px + env(safe-area-inset-left, 0px));
+  bottom: 16px;
+  z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  align-self: flex-end;
-  flex-shrink: 0;
 }
 
 .row {
   display: flex;
   gap: 8px;
-}
-
-canvas {
-  width: min(calc(100vw - 240px), calc((100dvh - 16px) * 4 / 3));
-  height: auto;
-  aspect-ratio: 4 / 3;
-  image-rendering: pixelated;
-  background: #000;
 }
 
 button {
@@ -47,10 +47,10 @@ button {
   font-size: 26px;
   border: none;
   border-radius: 14px;
-  background: #333;
+  background: rgba(51, 51, 51, 0.85);
   color: #fff;
 }
 
 button:active {
-  background: #666;
+  background: rgba(120, 120, 120, 0.9);
 }
