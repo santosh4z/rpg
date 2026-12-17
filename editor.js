@@ -20,8 +20,7 @@ function save() {
 }
 
 function drawCell(c, r) {
-  g.fillStyle = (TILES[data[r][c]] || TILES["#"]).color;
-  g.fillRect(c * cell, r * cell, cell, cell);
+  drawTile(g, TILES[data[r][c]] || TILES["#"], c * cell, r * cell, cell);
   g.strokeStyle = "rgba(255,255,255,0.12)";
   g.strokeRect(c * cell, r * cell, cell, cell);
 }
@@ -35,6 +34,11 @@ function drawAll() {
   g.arc(2.5 * cell, 1.5 * cell, cell / 3, 0, Math.PI * 2);
   g.fillStyle = "#e53935";
   g.fill();
+}
+
+// Called by map.js when a texture picture finishes loading
+function onTexturesLoaded() {
+  drawAll();
 }
 
 // Tile palette
