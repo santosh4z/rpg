@@ -35,9 +35,11 @@ window.addEventListener("keyup", (e) => {
   btn.addEventListener("mouseleave", release);
 });
 
+// Letter at a map position (undefined outside the map)
+const getCh = (c, r) => (MAP[r] || "")[c];
+
 function tileAt(col, row) {
-  const ch = (MAP[row] || "")[col];
-  return TILES[ch] || TILES["#"]; // outside the map = blocked
+  return TILES[getCh(col, row)] || TILES["#"]; // outside the map = blocked
 }
 
 function blocked(x, y) {
@@ -74,7 +76,10 @@ function draw() {
         tileAt(c, r),
         Math.round(c * TILE - camera.x),
         Math.round(r * TILE - camera.y),
-        TILE
+        TILE,
+        c,
+        r,
+        getCh
       );
     }
   }
