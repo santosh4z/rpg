@@ -27,6 +27,7 @@ jobs:
         run: |
           mkdir -p www
           cp index.html style.css mapdata.js map.js game.js manifest.json sw.js icon.svg www/
+          cp *.png www/ 2>/dev/null || true
 
       - name: Create Android project
         run: |
