@@ -1,7 +1,10 @@
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
+ctx.imageSmoothingEnabled = false; // keeps pixel art sharp
 
-const VW = 640, VH = 480;
+// View size. Bigger numbers = more zoomed out.
+// 1200 x 900 shows 12 x 9 tiles. Keep the 4:3 ratio.
+const VW = 1200, VH = 900;
 const world = { w: MAP[0].length * TILE, h: MAP.length * TILE };
 
 const player = { x: 2.5 * TILE, y: 1.5 * TILE, r: 34, speed: 8 };
@@ -66,8 +69,13 @@ function draw() {
   const r0 = Math.floor(camera.y / TILE), r1 = Math.ceil((camera.y + VH) / TILE);
   for (let r = r0; r < r1; r++) {
     for (let c = c0; c < c1; c++) {
-      ctx.fillStyle = tileAt(c, r).color;
-      ctx.fillRect(Math.round(c * TILE - camera.x), Math.round(r * TILE - camera.y), TILE, TILE);
+      drawTile(
+        ctx,
+        tileAt(c, r),
+        Math.round(c * TILE - camera.x),
+        Math.round(r * TILE - camera.y),
+        TILE
+      );
     }
   }
 
