@@ -1,457 +1,60 @@
-const canvas = document.getElementById("game");
-const ctx = canvas.getContext("2d");
-ctx.imageSmoothingEnabled = false; // keeps pixel art sharp
-
-// View size. Bigger numbers = more zoomed out.
-// 1200 x 900 shows 12 x 9 tiles. Keep the 4:3 ratio.
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d', { alpha: false });
+ctx.imageSmoothingEnabled = false;
 const VW = 1200, VH = 900;
-const world = { w: MAP[0].length * TILE, h: MAP.length * TILE };
-
-const RUN_MULT = 1.4;   // speed while B is held (1.4 = 40% faster)
-
-const player = {
-  x: 2.5 * TILE, y: 1.5 * TILE, r: 34, speed: 8,
-  dir: "down",    // which way the character faces
-  dist: 0,        // distance walked since the last stop (drives the animation)
-  moving: false,
-};
+const world = { w: WorldGen.WORLD_TILES * TILE, h: WorldGen.WORLD_TILES * TILE };
+const RUN_MULT = 1.4;
+const player = { x: 0, y: 0, r: 30, speed: 7, dir: 'down', dist: 0, moving: false, health: 100, inventory: {} };
 const camera = { x: 0, y: 0 };
-const keys = { up: false, down: false, left: false, right: false, run: false };
+const keys = { up:false,down:false,left:false,right:false,run:false };
+const SPRITE_H = 120, STEP_DIST = 36, WALK = [0,1,2,1], DIR_ROW = {down:0,left:1,right:2,up:3}, IDLE_FRAME = 1;
+const sprite = new Image(); let spriteReady = false;
+sprite.onload = () => spriteReady = true; sprite.src = 'player.png';
+let currentWorldId = null, paused = true, gameStarted = false, toast = {text:'',until:0};
+const $ = id => document.getElementById(id);
+const STORAGE_KEY = 'wideland_worlds_v1';
 
-/* ================= CHARACTER SPRITE ================= */
-
-const SPRITE_H = 120;   // how tall the character is drawn (game pixels)
-const STEP_DIST = 36;   // distance per animation frame (smaller = faster legs)
-const WALK = [0, 1, 2, 1];                       // column order of a walk cycle
-const DIR_ROW = { down: 0, left: 1, right: 2, up: 3 };  // row of each direction
-const IDLE_FRAME = 1;   // middle column = standing
-
-const sprite = new Image();
-sprite.ready = false;
-sprite.onload = () => { sprite.ready = true; };
-sprite.src = "player.png";
-
-function drawPlayer() {
-  const px = player.x - camera.x;
-  const py = player.y - camera.y;
-
-  // Fallback: the old ball, if player.png is missing
-  if (!sprite.ready) {
-    ctx.beginPath();
-    ctx.arc(px, py, player.r, 0, Math.PI * 2);
-    ctx.fillStyle = "#e53935";
-    ctx.fill();
-    ctx.strokeStyle = "#fff";
-    ctx.lineWidth = 3;
-    ctx.stroke();
-    return;
-  }
-
-  const fw = sprite.width / 3;
-  const fh = sprite.height / 4;
-  const scale = SPRITE_H / fh;
-  const dw = fw * scale;
-
-  const col = player.moving
-    ? WALK[Math.floor(player.dist / STEP_DIST) % WALK.length]
-    : IDLE_FRAME;
-  const row = DIR_ROW[player.dir];
-
-  // Feet sit at the bottom of the collision box
-  const dx = Math.round(px - dw / 2);
-  const dy = Math.round(py + player.r - SPRITE_H);
-
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(sprite, col * fw, row * fh, fw, fh, dx, dy, Math.round(dw), SPRITE_H);
-  ctx.imageSmoothingEnabled = false;
+function getWorlds(){ try { const v=JSON.parse(localStorage.getItem(STORAGE_KEY)||'[]'); return Array.isArray(v)?v:[]; } catch(e){ return []; } }
+function putWorlds(list){ try { localStorage.setItem(STORAGE_KEY,JSON.stringify(list)); return true; } catch(e){ showToast('Storage full — could not save'); return false; } }
+function snapshot(){ return {id:currentWorldId, name:WorldGen.activeWorld.name, seed:WorldGen.activeWorld.seed, createdAt:WorldGen.activeWorld.createdAt, lastPlayed:Date.now(), player:{x:player.x,y:player.y,health:player.health,inventory:player.inventory}, edits:WorldGen.exportEdits()}; }
+function saveCurrent(){ if(!gameStarted||!WorldGen.activeWorld)return false; const list=getWorlds(), data=snapshot(); const i=list.findIndex(w=>w.id===currentWorldId); if(i>=0)list[i]=data;else list.push(data); return putWorlds(list); }
+function enterWorld(data,isNew){
+  currentWorldId=data.id; WorldGen.startWorld({name:data.name,seed:data.seed,createdAt:data.createdAt});
+  if(isNew){ const spawn=WorldGen.findSpawn(); player.x=spawn.x;player.y=spawn.y;player.health=100;player.inventory={}; }
+  else { player.x=data.player?.x??50050;player.y=data.player?.y??50050;player.health=data.player?.health??100;player.inventory=data.player?.inventory||{};WorldGen.importEdits(data.edits||[]); }
+  camera.x=Math.max(0,Math.min(world.w-VW,player.x-VW/2));camera.y=Math.max(0,Math.min(world.h-VH,player.y-VH/2));
+  WorldGen.preloadAround(player.x,player.y); gameStarted=true;paused=false;showGame();$('worldLabel').textContent=data.name+' · Seed '+data.seed; saveCurrent();
 }
-
-/* ================= INPUT ================= */
-
-const keyMap = {
-  ArrowUp: "up", w: "up", ArrowDown: "down", s: "down",
-  ArrowLeft: "left", a: "left", ArrowRight: "right", d: "right",
-};
-
-window.addEventListener("keydown", (e) => {
-  if (keyMap[e.key]) { keys[keyMap[e.key]] = true; e.preventDefault(); }
-  if (e.key === "x" || e.key === "Shift") keys.run = true;                 // B
-  if ((e.key === "z" || e.key === "Enter" || e.key === " ") && !e.repeat) { // A
-    interact();
-    e.preventDefault();
-  }
-});
-window.addEventListener("keyup", (e) => {
-  if (keyMap[e.key]) keys[keyMap[e.key]] = false;
-  if (e.key === "x" || e.key === "Shift") keys.run = false;
-});
-
-// Hooks a button to "pressed" and "released" actions (touch and mouse)
-function bindButton(id, onDown, onUp) {
-  const btn = document.getElementById(id);
-  if (!btn) return;
-  const press = (e) => { e.preventDefault(); onDown(); };
-  const release = (e) => { e.preventDefault(); if (onUp) onUp(); };
-  btn.addEventListener("touchstart", press, { passive: false });
-  btn.addEventListener("touchend", release);
-  btn.addEventListener("touchcancel", release);
-  btn.addEventListener("mousedown", press);
-  btn.addEventListener("mouseup", release);
-  btn.addEventListener("mouseleave", release);
-}
-
-["up", "down", "left", "right"].forEach((dir) => {
-  bindButton(dir, () => { keys[dir] = true; }, () => { keys[dir] = false; });
-});
-bindButton("btnB", () => { keys.run = true; }, () => { keys.run = false; });
-bindButton("btnA", () => { interact(); });
-
-// Letter at a map position (undefined outside the map)
-const getCh = (c, r) => (MAP[r] || "")[c];
-
-// Outside the map = blocked, so you can never walk off the edge
-const OUTSIDE = { name: "", color: "#000", solid: true };
-
-function tileAt(col, row) {
-  return TILES[getCh(col, row)] || OUTSIDE;
-}
-
-function blocked(x, y) {
-  const r = player.r;
-  const pts = [[x - r, y - r], [x + r, y - r], [x - r, y + r], [x + r, y + r]];
-  return pts.some(([px, py]) =>
-    tileAt(Math.floor(px / TILE), Math.floor(py / TILE)).solid);
-}
-
-/* ================= A BUTTON (interact) ================= */
-
-let toast = { text: "", until: 0 };
-
-function showToast(text) {
-  toast.text = text;
-  toast.until = performance.now() + 1400;
-}
-
-// A tile looked at: add your own actions here later
-function onInteract(info) {
-  // info.tile = the tile data, info.ch = its letter, info.col / info.row = position
-  // Example for later:  if (info.ch === "T") { ...do something with the tree... }
-  if (info.tile.name) showToast(info.tile.name);   // delete this line for "no effect"
-}
-
-function interact() {
-  const v = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[player.dir];
-  // A point just in front of the character
-  const fx = player.x + v[0] * (player.r + 30);
-  const fy = player.y + v[1] * (player.r + 30);
-  const col = Math.floor(fx / TILE), row = Math.floor(fy / TILE);
-  const tile = tileAt(col, row);
-  onInteract({ tile, ch: getCh(col, row), col, row });
-}
-
-function drawToast() {
-  if (performance.now() > toast.until || !toast.text) return;
-  ctx.font = "bold 34px sans-serif";
-  const w = ctx.measureText(toast.text).width + 48;
-  const h = 62;
-  const x = (VW - w) / 2, y = VH - h - 40;
-  ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
-  ctx.beginPath();
-  if (ctx.roundRect) ctx.roundRect(x, y, w, h, 14);
-  else ctx.rect(x, y, w, h);
-  ctx.fill();
-  ctx.fillStyle = "#fff";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(toast.text, VW / 2, y + h / 2 + 2);
-  ctx.textAlign = "start";
-  ctx.textBaseline = "alphabetic";
-}
-
-/* ================= SMOOTH SHAPES (lake and path) ================= */
-
-const layer = document.createElement("canvas");
-layer.width = VW;
-layer.height = VH;
-const lctx = layer.getContext("2d");
-
-function smooth01(x) {
-  x = x < 0 ? 0 : x > 1 ? 1 : x;
-  return x * x * (3 - 2 * x);
-}
-
-// Turns all tiles that pass test(tile) into one smooth shape.
-//   ms    = mask pixels per tile (higher = sharper, more memory)
-//   soft  = how round the edge is (in tiles)
-//   sharp = how crisp the edge is
-//   cfg   = soft shading next to the edge (dark) and a faint line (foam)
-function buildSmooth(test, ms, soft, sharp, cfg) {
-  const cols = MAP[0].length, rows = MAP.length;
-  const W = cols * ms, H = rows * ms;
-
-  // 1) Draw every matching tile as a white square
-  const raw = document.createElement("canvas");
-  raw.width = W; raw.height = H;
-  const rc = raw.getContext("2d");
-  rc.fillStyle = "#fff";
-  let any = false;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const t = TILES[getCh(c, r)];
-      if (t && test(t)) { rc.fillRect(c * ms, r * ms, ms, ms); any = true; }
-    }
-  }
-  if (!any) return null;
-
-  // 2) Blur it: sharp square corners become smooth curves
-  const blur = document.createElement("canvas");
-  blur.width = W; blur.height = H;
-  const bc = blur.getContext("2d");
-  bc.filter = "blur(" + (ms * soft) + "px)";
-  bc.drawImage(raw, 0, 0);
-  raw.width = 0;
-  const src = bc.getImageData(0, 0, W, H).data;
-  blur.width = 0;
-
-  // 3) Cut the blur at 50% -> smooth shape, plus the soft edge shading
-  const shapeImg = new ImageData(W, H);
-  const edgeImg = new ImageData(W, H);
-  const sh = shapeImg.data, ed = edgeImg.data;
-  const D = cfg.dark, F = cfg.foam || cfg.dark;
-
-  for (let p = 0; p < src.length; p += 4) {
-    const a = src[p + 3] / 255;
-
-    let m = (a - 0.5) * sharp + 0.5;
-    m = m < 0 ? 0 : m > 1 ? 1 : m;
-    sh[p] = sh[p + 1] = sh[p + 2] = 255;
-    sh[p + 3] = m * 255;
-
-    const dark = a < 0.5 ? cfg.darkStrength * smooth01((a - 0.06) / 0.44) : 0;
-    const foam = cfg.foamStrength
-      ? cfg.foamStrength * Math.max(0, 1 - Math.abs(a - 0.56) / 0.12)
-      : 0;
-    const alpha = Math.max(dark, foam);
-    const mix = foam / (foam + dark + 0.0001);
-    ed[p]     = D[0] + (F[0] - D[0]) * mix;
-    ed[p + 1] = D[1] + (F[1] - D[1]) * mix;
-    ed[p + 2] = D[2] + (F[2] - D[2]) * mix;
-    ed[p + 3] = alpha * 255;
-  }
-
-  const shape = document.createElement("canvas");
-  shape.width = W; shape.height = H;
-  shape.getContext("2d").putImageData(shapeImg, 0, 0);
-
-  const edge = document.createElement("canvas");
-  edge.width = W; edge.height = H;
-  edge.getContext("2d").putImageData(edgeImg, 0, 0);
-
-  return { ms, shape, edge };
-}
-
-// Paints something on the layer, keeps only the smooth shape, then puts it
-// on the screen with its soft edge on top.
-function drawSmooth(sm, paint) {
-  const sx = (camera.x / TILE) * sm.ms, sy = (camera.y / TILE) * sm.ms;
-  const sw = (VW / TILE) * sm.ms,       sh = (VH / TILE) * sm.ms;
-
-  lctx.globalCompositeOperation = "source-over";
-  lctx.clearRect(0, 0, VW, VH);
-  paint();
-
-  lctx.globalCompositeOperation = "destination-in";
-  lctx.imageSmoothingEnabled = true;
-  lctx.drawImage(sm.shape, sx, sy, sw, sh, 0, 0, VW, VH);
-  lctx.globalCompositeOperation = "source-over";
-
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(layer, 0, 0);
-  ctx.drawImage(sm.edge, sx, sy, sw, sh, 0, 0, VW, VH);
-  ctx.imageSmoothingEnabled = false;
-}
-
-/* ---------- Lake ---------- */
-
-const waterTile = Object.values(TILES).find((t) => t.water);
-
-// Shore colors. Soft and dark so the edge blends into the grass.
-const waterSm = buildSmooth((t) => t.water, 16, 0.35, 7, {
-  dark: [22, 82, 92],      // wet, darker ground just outside the water
-  darkStrength: 0.30,      // 0 = none, higher = darker
-  foam: [170, 220, 226],   // faint light line at the water's edge
-  foamStrength: 0.20,      // 0 = none, higher = brighter
-});
-
-// Draws the water picture over the whole screen, tiled and sliding slowly
-function waterTexture(size, driftX, driftY, alpha) {
-  lctx.globalAlpha = alpha;
-  const sx = ((((driftX - camera.x) % size) + size) % size) - size;
-  const sy = ((((driftY - camera.y) % size) + size) % size) - size;
-  for (let y = sy; y < VH; y += size) {
-    for (let x = sx; x < VW; x += size) {
-      if (waterTile && waterTile.ready) {
-        lctx.drawImage(waterTile.image, Math.round(x), Math.round(y), size, size);
-      } else {
-        lctx.fillStyle = waterTile ? waterTile.color : "#1c8fc4";
-        lctx.fillRect(x, y, size, size);
-      }
-    }
-  }
-  lctx.globalAlpha = 1;
-}
-
-function drawWater(t) {
-  if (!waterSm) return;
-  drawSmooth(waterSm, () => {
-    waterTexture(200,  t * 0.012,  t * 0.007, 1);
-    waterTexture(280, -t * 0.009,  t * 0.011, 0.4);
-  });
-}
-
-/* ---------- Path ---------- */
-
-const pathTile = Object.values(TILES).find((t) => t.smooth);
-
-const pathSm = buildSmooth((t) => t.smooth, 12, 0.30, 8, {
-  dark: [60, 38, 16],      // faint worn edge where the path meets the grass
-  darkStrength: 0.22,      // 0 = none, higher = darker
-  foamStrength: 0,
-});
-
-function drawPath() {
-  if (!pathSm || !pathTile) return;
-  drawSmooth(pathSm, () => {
-    lctx.imageSmoothingEnabled = false;
-    const c0 = Math.floor(camera.x / TILE) - 1, c1 = Math.ceil((camera.x + VW) / TILE) + 1;
-    const r0 = Math.floor(camera.y / TILE) - 1, r1 = Math.ceil((camera.y + VH) / TILE) + 1;
-    for (let r = r0; r < r1; r++) {
-      for (let c = c0; c < c1; c++) {
-        paintTexture(
-          lctx, pathTile,
-          Math.round(c * TILE - camera.x), Math.round(r * TILE - camera.y),
-          TILE, c, r
-        );
-      }
-    }
-  });
-}
-
-/* ================= OBJECTS (bushes, trees) + PLAYER ================= */
-
-// Extra tiles to check around the screen, because trees are wide and tall
-const OBJ_MARGIN_X = 4;     // left / right
-const OBJ_MARGIN_DOWN = 5;  // below the screen (their tops reach up into view)
-
-// Everything that stands up is drawn from back to front.
-// Things further up the screen are drawn first, so the player walks
-// behind a tree when he is above it, and in front when he is below it.
-function drawObjects() {
-  const c0 = Math.floor(camera.x / TILE) - OBJ_MARGIN_X;
-  const c1 = Math.ceil((camera.x + VW) / TILE) + OBJ_MARGIN_X;
-  const r0 = Math.floor(camera.y / TILE);
-  const r1 = Math.ceil((camera.y + VH) / TILE) + OBJ_MARGIN_DOWN;
-
-  const items = [];
-  for (let r = r0; r < r1; r++) {
-    for (let c = c0; c < c1; c++) {
-      const tile = TILES[getCh(c, r)];
-      if (tile && tile.sprite) {
-        items.push({
-          y: objectBaseY(r),
-          x: c,
-          draw: () => drawObject(ctx, tile, c, r, camera.x, camera.y),
-        });
-      }
-    }
-  }
-
-  items.push({ y: player.y + player.r, x: player.x / TILE, draw: drawPlayer });
-
-  items.sort((a, b) => (a.y - b.y) || (a.x - b.x));
-  for (const it of items) it.draw();
-}
-
-/* ================= GAME ================= */
-
-function update() {
-  const sp = player.speed * (keys.run ? RUN_MULT : 1);
-
-  let dx = 0, dy = 0;
-  if (keys.left) dx -= sp;
-  if (keys.right) dx += sp;
-  if (keys.up) dy -= sp;
-  if (keys.down) dy += sp;
-
-  const oldX = player.x, oldY = player.y;
-
-  if (!blocked(player.x + dx, player.y)) player.x += dx;
-  if (!blocked(player.x, player.y + dy)) player.y += dy;
-
-  // Which way to face (follows the buttons, even when pushing a wall)
-  if (dx !== 0 && dy !== 0) {
-    // Diagonal: keep the current direction if it is one of the two
-    const ok = (dx < 0 && player.dir === "left") || (dx > 0 && player.dir === "right") ||
-               (dy < 0 && player.dir === "up")   || (dy > 0 && player.dir === "down");
-    if (!ok) player.dir = dx < 0 ? "left" : "right";
-  } else if (dx !== 0) {
-    player.dir = dx < 0 ? "left" : "right";
-  } else if (dy !== 0) {
-    player.dir = dy < 0 ? "up" : "down";
-  }
-
-  // Animation follows the distance really walked, so it matches the speed
-  const moved = Math.hypot(player.x - oldX, player.y - oldY);
-  player.moving = moved > 0;
-  if (player.moving) player.dist += moved;
-  else player.dist = 0;
-
-  camera.x = Math.max(0, Math.min(world.w - VW, player.x - VW / 2));
-  camera.y = Math.max(0, Math.min(world.h - VH, player.y - VH / 2));
-}
-
-function draw(t) {
-  ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, VW, VH);
-
-  const c0 = Math.floor(camera.x / TILE), c1 = Math.ceil((camera.x + VW) / TILE);
-  const r0 = Math.floor(camera.y / TILE), r1 = Math.ceil((camera.y + VH) / TILE);
-  let anyWater = false, anyPath = false;
-
-  // 1) Ground
-  for (let r = r0; r < r1; r++) {
-    for (let c = c0; c < c1; c++) {
-      const tile = tileAt(c, r);
-      if (tile.water) anyWater = true;
-      if (tile.smooth) anyPath = true;
-      drawGround(
-        ctx,
-        tile,
-        Math.round(c * TILE - camera.x),
-        Math.round(r * TILE - camera.y),
-        TILE,
-        c,
-        r
-      );
-    }
-  }
-
-  // 2) Path and water (smooth shapes)
-  if (anyPath) drawPath();
-  if (anyWater) drawWater(t);
-
-  // 3) Bushes, trees and the player (back to front)
-  drawObjects();
-
-  // 4) Message from the A button
-  drawToast();
-}
-
-function loop(t) {
-  update();
-  draw(t || 0);
-  requestAnimationFrame(loop);
-}
-requestAnimationFrame(loop);
-
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+function randomSeed(){ if(window.crypto&&crypto.getRandomValues){const a=new Uint32Array(1);crypto.getRandomValues(a);return String(a[0]);}return String(Math.floor(Math.random()*4294967295)); }
+function showScreen(id){ document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active')); if(id)$(id).classList.add('active'); }
+function showGame(){showScreen(null);canvas.style.display='block';$('gameHud').style.display='flex';$('controls').style.display='flex';$('buttons').style.display='flex';}
+function showMenu(){saveCurrent();paused=true;gameStarted=false;canvas.style.display='none';$('gameHud').style.display='none';$('controls').style.display='none';$('buttons').style.display='none';showScreen('mainMenu');refreshMenu();}
+function refreshMenu(){ $('continueBtn').disabled=getWorlds().length===0; $('continueBtn').style.opacity=$('continueBtn').disabled?'.45':'1'; }
+function openWorldList(){const list=getWorlds().sort((a,b)=>(b.lastPlayed||0)-(a.lastPlayed||0));const root=$('worldList');root.innerHTML='';if(!list.length){root.innerHTML='<div class="empty">No worlds yet. Create your first world!</div>';return;}list.forEach(w=>{const card=document.createElement('div');card.className='world-card';const meta=document.createElement('div');meta.className='world-meta';const title=document.createElement('strong');title.textContent=w.name;const small=document.createElement('small');small.textContent='Seed: '+w.seed+' · '+new Date(w.lastPlayed||w.createdAt||Date.now()).toLocaleDateString();meta.append(title,small);const play=document.createElement('button');play.textContent='PLAY';play.addEventListener('click',()=>enterWorld(w,false));const del=document.createElement('button');del.className='delete';del.textContent='×';del.setAttribute('aria-label','Delete '+w.name);del.addEventListener('click',()=>{if(confirm('Delete world “'+w.name+'”? This cannot be undone.')){putWorlds(getWorlds().filter(x=>x.id!==w.id));openWorldList();refreshMenu();}});card.append(meta,play,del);root.append(card);});}
+$('newGameBtn').addEventListener('click',()=>{ $('worldName').value='';$('worldSeed').value=randomSeed();showScreen('createScreen');});
+$('randomSeedBtn').addEventListener('click',()=>{$('worldSeed').value=randomSeed();});
+$('createWorldBtn').addEventListener('click',()=>{const name=$('worldName').value.trim()||'Wilderness '+(getWorlds().length+1);const seed=$('worldSeed').value.trim()||randomSeed();const data={id:'world_'+Date.now()+'_'+Math.floor(Math.random()*1e6),name,seed,createdAt:Date.now(),lastPlayed:Date.now(),player:null,edits:[]};enterWorld(data,true);});
+$('continueBtn').addEventListener('click',()=>{const list=getWorlds().sort((a,b)=>(b.lastPlayed||0)-(a.lastPlayed||0));if(list[0])enterWorld(list[0],false);});
+$('worldsBtn').addEventListener('click',()=>{openWorldList();showScreen('worldsScreen');});
+document.querySelectorAll('[data-back]').forEach(b=>b.addEventListener('click',()=>showScreen('mainMenu')));
+$('pauseBtn').addEventListener('click',pauseGame);$('resumeBtn').addEventListener('click',()=>{paused=false;showScreen(null);});$('saveMenuBtn').addEventListener('click',showMenu);
+function pauseGame(){if(!gameStarted)return;paused=true;saveCurrent();showScreen('pauseScreen');}
+window.addEventListener('keydown',e=>{if(e.key==='Escape'){if(gameStarted){if(paused){paused=false;showScreen(null);}else pauseGame();}return;}if(keyMap[e.key]){keys[keyMap[e.key]]=true;e.preventDefault();}if(e.key==='x'||e.key==='Shift')keys.run=true;if((e.key==='z'||e.key==='Enter'||e.key===' ')&&!e.repeat){interact();e.preventDefault();}});
+window.addEventListener('keyup',e=>{if(keyMap[e.key])keys[keyMap[e.key]]=false;if(e.key==='x'||e.key==='Shift')keys.run=false;});
+const keyMap={ArrowUp:'up',w:'up',ArrowDown:'down',s:'down',ArrowLeft:'left',a:'left',ArrowRight:'right',d:'right'};
+function bindButton(id,onDown,onUp){const b=$(id);if(!b)return;const down=e=>{e.preventDefault();onDown();};const up=e=>{e.preventDefault();if(onUp)onUp();};b.addEventListener('pointerdown',down);b.addEventListener('pointerup',up);b.addEventListener('pointercancel',up);b.addEventListener('pointerleave',up);}
+['up','down','left','right'].forEach(d=>bindButton(d,()=>keys[d]=true,()=>keys[d]=false));bindButton('btnB',()=>keys.run=true,()=>keys.run=false);bindButton('btnA',interact);
+function tileChar(c,r){return WorldGen.getTileChar(c,r);}
+function tileAt(c,r){return TILES[tileChar(c,r)]||TILES['X'];}
+function blocked(x,y){const r=player.r,pts=[[x-r,y-r],[x+r,y-r],[x-r,y+r],[x+r,y+r]];return pts.some(([px,py])=>tileAt(Math.floor(px/TILE),Math.floor(py/TILE)).solid);}
+function showToast(text){toast={text,until:performance.now()+1500};}
+function interact(){if(!gameStarted||paused)return;const v={up:[0,-1],down:[0,1],left:[-1,0],right:[1,0]}[player.dir];const c=Math.floor((player.x+v[0]*(player.r+30))/TILE),r=Math.floor((player.y+v[1]*(player.r+30))/TILE);const tile=tileAt(c,r);showToast(tile.name||'');}
+function drawToast(){if(performance.now()>toast.until||!toast.text)return;ctx.font='bold 30px sans-serif';const w=ctx.measureText(toast.text).width+42,x=(VW-w)/2,y=VH-110;ctx.fillStyle='#000b';ctx.beginPath();ctx.roundRect?ctx.roundRect(x,y,w,56,12):ctx.rect(x,y,w,56);ctx.fill();ctx.fillStyle='#fff';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(toast.text,VW/2,y+28);ctx.textAlign='left';ctx.textBaseline='alphabetic';}
+function drawPlayer(){const px=player.x-camera.x,py=player.y-camera.y;if(!spriteReady){ctx.fillStyle='#d94b40';ctx.beginPath();ctx.arc(px,py,player.r,0,Math.PI*2);ctx.fill();return;}const fw=sprite.width/3,fh=sprite.height/4,scale=SPRITE_H/fh,dw=fw*scale;const col=player.moving?WALK[Math.floor(player.dist/STEP_DIST)%WALK.length]:IDLE_FRAME,row=DIR_ROW[player.dir];ctx.imageSmoothingEnabled=true;ctx.drawImage(sprite,col*fw,row*fh,fw,fh,Math.round(px-dw/2),Math.round(py+player.r-SPRITE_H),Math.round(dw),SPRITE_H);ctx.imageSmoothingEnabled=false;}
+function update(){if(!gameStarted||paused)return;const sp=player.speed*(keys.run?RUN_MULT:1);let dx=(keys.right?sp:0)-(keys.left?sp:0),dy=(keys.down?sp:0)-(keys.up?sp:0);if(dx&&dy){dx*=.7071;dy*=.7071;}const ox=player.x,oy=player.y;if(!blocked(player.x+dx,player.y))player.x+=dx;if(!blocked(player.x,player.y+dy))player.y+=dy;if(dx)player.dir=dx<0?'left':'right';else if(dy)player.dir=dy<0?'up':'down';const moved=Math.hypot(player.x-ox,player.y-oy);player.moving=moved>0;if(moved)player.dist+=moved;else player.dist=0;player.x=Math.max(player.r,Math.min(world.w-player.r,player.x));player.y=Math.max(player.r,Math.min(world.h-player.r,player.y));camera.x=Math.max(0,Math.min(world.w-VW,player.x-VW/2));camera.y=Math.max(0,Math.min(world.h-VH,player.y-VH/2));WorldGen.preloadAround(player.x,player.y);}
+function draw(t){if(!gameStarted)return;ctx.fillStyle='#172b20';ctx.fillRect(0,0,VW,VH);const c0=Math.floor(camera.x/TILE)-1,c1=Math.ceil((camera.x+VW)/TILE)+1,r0=Math.floor(camera.y/TILE)-1,r1=Math.ceil((camera.y+VH)/TILE)+1;const objects=[];for(let r=r0;r<r1;r++){for(let c=c0;c<c1;c++){const tile=tileAt(c,r),x=Math.round(c*TILE-camera.x),y=Math.round(r*TILE-camera.y);drawGround(ctx,tile,x,y,TILE,c,r);if(tile.sprite)objects.push({y:objectBaseY(r),x:c,tile,c,r});}}
+objects.push({y:player.y+player.r,x:player.x/TILE,player:true});objects.sort((a,b)=>(a.y-b.y)||(a.x-b.x));for(const o of objects){if(o.player)drawPlayer();else drawObject(ctx,o.tile,o.c,o.r,camera.x,camera.y);}drawToast();}
+let lastAutosave=0;function loop(t){if(gameStarted&&!paused){update();draw(t||0);if(t-lastAutosave>15000){saveCurrent();lastAutosave=t;}}requestAnimationFrame(loop);}requestAnimationFrame(loop);
+window.addEventListener('pagehide',saveCurrent);document.addEventListener('visibilitychange',()=>{if(document.hidden)saveCurrent();});
+refreshMenu();showScreen('mainMenu');
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
