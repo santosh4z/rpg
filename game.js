@@ -140,6 +140,7 @@ function onInteract(info) {
 }
 
 function interact() {
+  if (state !== "play") return;
   const v = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[player.dir];
   // A point just in front of the character
   const fx = player.x + v[0] * (player.r + 30);
@@ -372,6 +373,112 @@ function drawObjects() {
   for (const it of items) it.draw();
 }
 
+/* ================= HOME SCREEN + SAVE ================= */
+
+const SAVE_KEY = "my-rpg-save-v1";
+const START = { x: 2.5 * TILE, y: 1.5 * TILE, dir: "down" };
+
+let state = "home";   // "home" or "play"
+
+// Everything that must survive closing the app goes in here.
+// Later (hearts, items, keys...) just add them to this object.
+function getSaveData() {
+  return {
+    x: player.x,
+    y: player.y,
+    dir: player.dir,
+    savedAt: Date.now(),
+  };
+}
+
+function applySaveData(d) {
+  player.x = d.x;
+  player.y = d.y;
+  player.dir = d.dir || "down";
+  player.moving = false;
+  player.dist = 0;
+  // Put the camera on the player right away (no one-frame jump)
+  camera.x = Math.max(0, Math.min(world.w - VW, player.x - VW / 2));
+  camera.y = Math.max(0, Math.min(world.h - VH, player.y - VH / 2));
+}
+
+function hasSave() {
+  try { return localStorage.getItem(SAVE_KEY) !== null; }
+  catch (e) { return false; }
+}
+
+function saveGame() {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify(getSaveData()));
+    showToast("Game saved!");
+  } catch (e) {
+    showToast("Could not save");
+  }
+}
+
+function loadGame() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return false;
+    const d = JSON.parse(raw);
+    if (typeof d.x !== "number" || typeof d.y !== "number") return false;
+    applySaveData(d);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function stopMoving() {
+  for (const k in keys) keys[k] = false;
+}
+
+function showHome() {
+  state = "home";
+  stopMoving();
+  document.body.classList.add("home-open");
+  document.getElementById("btnContinue").disabled = !hasSave();
+}
+
+function startGame() {
+  state = "play";
+  stopMoving();
+  document.body.classList.remove("home-open");
+}
+
+function newGame() {
+  // Starting over: old save is replaced the next time you press Save
+  applySaveData(START);
+  startGame();
+}
+
+function continueGame() {
+  if (loadGame()) startGame();
+  else showToast("No saved game");
+}
+
+function bindClick(id, fn) {
+  const btn = document.getElementById(id);
+  if (!btn) return;
+  let last = 0;
+  const handler = (e) => {
+    e.preventDefault();
+    const now = performance.now();
+    if (now - last < 300) return;   // touch + mouse can both fire
+    last = now;
+    fn();
+  };
+  btn.addEventListener("touchend", handler, { passive: false });
+  btn.addEventListener("click", handler);
+}
+
+bindClick("btnNew", newGame);
+bindClick("btnContinue", continueGame);
+bindClick("btnSave", saveGame);
+bindClick("btnHome", showHome);
+
+showHome();
+
 /* ================= GAME ================= */
 
 function update() {
@@ -448,7 +555,7 @@ function draw(t) {
 }
 
 function loop(t) {
-  update();
+  if (state === "play") update();
   draw(t || 0);
   requestAnimationFrame(loop);
 }
