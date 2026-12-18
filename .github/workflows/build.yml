@@ -26,7 +26,8 @@ jobs:
       - name: Copy game files
         run: |
           mkdir -p www
-          cp index.html style.css mapdata.js map.js worldgen.js game.js manifest.json sw.js icon.svg www/
+          cp index.html style.css mapdata.js map.js game.js manifest.json sw.js icon.svg www/
+        
           
       - name: Create Android project
         run: |
