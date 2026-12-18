@@ -7,6 +7,8 @@ ctx.imageSmoothingEnabled = false; // keeps pixel art sharp
 const VW = 1200, VH = 900;
 const world = { w: MAP[0].length * TILE, h: MAP.length * TILE };
 
+const RUN_MULT = 1.4;   // speed while B is held (1.4 = 40% faster)
+
 const player = {
   x: 2.5 * TILE, y: 1.5 * TILE, r: 34, speed: 8,
   dir: "down",    // which way the character faces
@@ -14,7 +16,7 @@ const player = {
   moving: false,
 };
 const camera = { x: 0, y: 0 };
-const keys = { up: false, down: false, left: false, right: false };
+const keys = { up: false, down: false, left: false, right: false, run: false };
 
 /* ================= CHARACTER SPRITE ================= */
 
@@ -73,28 +75,45 @@ const keyMap = {
 
 window.addEventListener("keydown", (e) => {
   if (keyMap[e.key]) { keys[keyMap[e.key]] = true; e.preventDefault(); }
+  if (e.key === "x" || e.key === "Shift") keys.run = true;                 // B
+  if ((e.key === "z" || e.key === "Enter" || e.key === " ") && !e.repeat) { // A
+    interact();
+    e.preventDefault();
+  }
 });
 window.addEventListener("keyup", (e) => {
   if (keyMap[e.key]) keys[keyMap[e.key]] = false;
+  if (e.key === "x" || e.key === "Shift") keys.run = false;
 });
 
-["up", "down", "left", "right"].forEach((dir) => {
-  const btn = document.getElementById(dir);
-  const press = (e) => { e.preventDefault(); keys[dir] = true; };
-  const release = (e) => { e.preventDefault(); keys[dir] = false; };
+// Hooks a button to "pressed" and "released" actions (touch and mouse)
+function bindButton(id, onDown, onUp) {
+  const btn = document.getElementById(id);
+  if (!btn) return;
+  const press = (e) => { e.preventDefault(); onDown(); };
+  const release = (e) => { e.preventDefault(); if (onUp) onUp(); };
   btn.addEventListener("touchstart", press, { passive: false });
   btn.addEventListener("touchend", release);
   btn.addEventListener("touchcancel", release);
   btn.addEventListener("mousedown", press);
   btn.addEventListener("mouseup", release);
   btn.addEventListener("mouseleave", release);
+}
+
+["up", "down", "left", "right"].forEach((dir) => {
+  bindButton(dir, () => { keys[dir] = true; }, () => { keys[dir] = false; });
 });
+bindButton("btnB", () => { keys.run = true; }, () => { keys.run = false; });
+bindButton("btnA", () => { interact(); });
 
 // Letter at a map position (undefined outside the map)
 const getCh = (c, r) => (MAP[r] || "")[c];
 
+// Outside the map = blocked, so you can never walk off the edge
+const OUTSIDE = { name: "", color: "#000", solid: true };
+
 function tileAt(col, row) {
-  return TILES[getCh(col, row)] || TILES["#"]; // outside the map = blocked
+  return TILES[getCh(col, row)] || OUTSIDE;
 }
 
 function blocked(x, y) {
@@ -104,21 +123,52 @@ function blocked(x, y) {
     tileAt(Math.floor(px / TILE), Math.floor(py / TILE)).solid);
 }
 
-/* ================= SMOOTH WATER ================= */
+/* ================= A BUTTON (interact) ================= */
 
-const MS = 16;            // mask pixels per tile (higher = sharper, more memory)
-const SHORE_SOFT = 0.35;  // how round the shoreline is (in tiles)
+let toast = { text: "", until: 0 };
 
-// Shore colors. They are soft and dark so the edge blends into the grass.
-const SHORE_DARK = [22, 82, 92];     // wet, darker ground just outside the water
-const SHORE_FOAM = [170, 220, 226];  // faint light line at the water's edge
-const SHORE_DARK_STRENGTH = 0.30;    // 0 = none, higher = darker
-const SHORE_FOAM_STRENGTH = 0.20;    // 0 = none, higher = brighter
+function showToast(text) {
+  toast.text = text;
+  toast.until = performance.now() + 1400;
+}
 
-let waterMask = null;     // shape of the lake
-let shoreMask = null;     // wet-shore shading + faint foam
+// A tile looked at: add your own actions here later
+function onInteract(info) {
+  // info.tile = the tile data, info.ch = its letter, info.col / info.row = position
+  // Example for later:  if (info.ch === "T") { ...do something with the tree... }
+  if (info.tile.name) showToast(info.tile.name);   // delete this line for "no effect"
+}
 
-const waterTile = Object.values(TILES).find((t) => t.water);
+function interact() {
+  const v = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[player.dir];
+  // A point just in front of the character
+  const fx = player.x + v[0] * (player.r + 30);
+  const fy = player.y + v[1] * (player.r + 30);
+  const col = Math.floor(fx / TILE), row = Math.floor(fy / TILE);
+  const tile = tileAt(col, row);
+  onInteract({ tile, ch: getCh(col, row), col, row });
+}
+
+function drawToast() {
+  if (performance.now() > toast.until || !toast.text) return;
+  ctx.font = "bold 34px sans-serif";
+  const w = ctx.measureText(toast.text).width + 48;
+  const h = 62;
+  const x = (VW - w) / 2, y = VH - h - 40;
+  ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, 14);
+  else ctx.rect(x, y, w, h);
+  ctx.fill();
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(toast.text, VW / 2, y + h / 2 + 2);
+  ctx.textAlign = "start";
+  ctx.textBaseline = "alphabetic";
+}
+
+/* ================= SMOOTH SHAPES (lake and path) ================= */
 
 const layer = document.createElement("canvas");
 layer.width = VW;
@@ -130,11 +180,16 @@ function smooth01(x) {
   return x * x * (3 - 2 * x);
 }
 
-function buildWaterMasks() {
+// Turns all tiles that pass test(tile) into one smooth shape.
+//   ms    = mask pixels per tile (higher = sharper, more memory)
+//   soft  = how round the edge is (in tiles)
+//   sharp = how crisp the edge is
+//   cfg   = soft shading next to the edge (dark) and a faint line (foam)
+function buildSmooth(test, ms, soft, sharp, cfg) {
   const cols = MAP[0].length, rows = MAP.length;
-  const W = cols * MS, H = rows * MS;
+  const W = cols * ms, H = rows * ms;
 
-  // 1) Draw every water tile as a white square
+  // 1) Draw every matching tile as a white square
   const raw = document.createElement("canvas");
   raw.width = W; raw.height = H;
   const rc = raw.getContext("2d");
@@ -143,55 +198,90 @@ function buildWaterMasks() {
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const t = TILES[getCh(c, r)];
-      if (t && t.water) { rc.fillRect(c * MS, r * MS, MS, MS); any = true; }
+      if (t && test(t)) { rc.fillRect(c * ms, r * ms, ms, ms); any = true; }
     }
   }
-  if (!any) return;
+  if (!any) return null;
 
   // 2) Blur it: sharp square corners become smooth curves
   const blur = document.createElement("canvas");
   blur.width = W; blur.height = H;
   const bc = blur.getContext("2d");
-  bc.filter = "blur(" + (MS * SHORE_SOFT) + "px)";
+  bc.filter = "blur(" + (ms * soft) + "px)";
   bc.drawImage(raw, 0, 0);
   raw.width = 0;
   const src = bc.getImageData(0, 0, W, H).data;
   blur.width = 0;
 
-  // 3) Cut the blur at 50% -> smooth shoreline shape.
-  //    Also make the soft shading outside and a faint foam line at the edge.
-  const wImg = new ImageData(W, H);
-  const sImg = new ImageData(W, H);
-  const w = wImg.data, s = sImg.data;
+  // 3) Cut the blur at 50% -> smooth shape, plus the soft edge shading
+  const shapeImg = new ImageData(W, H);
+  const edgeImg = new ImageData(W, H);
+  const sh = shapeImg.data, ed = edgeImg.data;
+  const D = cfg.dark, F = cfg.foam || cfg.dark;
 
   for (let p = 0; p < src.length; p += 4) {
     const a = src[p + 3] / 255;
 
-    // water shape (slightly soft edge so it melts into the shore)
-    let m = (a - 0.5) * 7 + 0.5;
+    let m = (a - 0.5) * sharp + 0.5;
     m = m < 0 ? 0 : m > 1 ? 1 : m;
-    w[p] = w[p + 1] = w[p + 2] = 255;
-    w[p + 3] = m * 255;
+    sh[p] = sh[p + 1] = sh[p + 2] = 255;
+    sh[p + 3] = m * 255;
 
-    // dark wet-shore (outside) + faint foam (right at the edge)
-    const dark = a < 0.5 ? SHORE_DARK_STRENGTH * smooth01((a - 0.06) / 0.44) : 0;
-    const foam = SHORE_FOAM_STRENGTH * Math.max(0, 1 - Math.abs(a - 0.56) / 0.12);
+    const dark = a < 0.5 ? cfg.darkStrength * smooth01((a - 0.06) / 0.44) : 0;
+    const foam = cfg.foamStrength
+      ? cfg.foamStrength * Math.max(0, 1 - Math.abs(a - 0.56) / 0.12)
+      : 0;
     const alpha = Math.max(dark, foam);
     const mix = foam / (foam + dark + 0.0001);
-    s[p]     = SHORE_DARK[0] + (SHORE_FOAM[0] - SHORE_DARK[0]) * mix;
-    s[p + 1] = SHORE_DARK[1] + (SHORE_FOAM[1] - SHORE_DARK[1]) * mix;
-    s[p + 2] = SHORE_DARK[2] + (SHORE_FOAM[2] - SHORE_DARK[2]) * mix;
-    s[p + 3] = alpha * 255;
+    ed[p]     = D[0] + (F[0] - D[0]) * mix;
+    ed[p + 1] = D[1] + (F[1] - D[1]) * mix;
+    ed[p + 2] = D[2] + (F[2] - D[2]) * mix;
+    ed[p + 3] = alpha * 255;
   }
 
-  waterMask = document.createElement("canvas");
-  waterMask.width = W; waterMask.height = H;
-  waterMask.getContext("2d").putImageData(wImg, 0, 0);
+  const shape = document.createElement("canvas");
+  shape.width = W; shape.height = H;
+  shape.getContext("2d").putImageData(shapeImg, 0, 0);
 
-  shoreMask = document.createElement("canvas");
-  shoreMask.width = W; shoreMask.height = H;
-  shoreMask.getContext("2d").putImageData(sImg, 0, 0);
+  const edge = document.createElement("canvas");
+  edge.width = W; edge.height = H;
+  edge.getContext("2d").putImageData(edgeImg, 0, 0);
+
+  return { ms, shape, edge };
 }
+
+// Paints something on the layer, keeps only the smooth shape, then puts it
+// on the screen with its soft edge on top.
+function drawSmooth(sm, paint) {
+  const sx = (camera.x / TILE) * sm.ms, sy = (camera.y / TILE) * sm.ms;
+  const sw = (VW / TILE) * sm.ms,       sh = (VH / TILE) * sm.ms;
+
+  lctx.globalCompositeOperation = "source-over";
+  lctx.clearRect(0, 0, VW, VH);
+  paint();
+
+  lctx.globalCompositeOperation = "destination-in";
+  lctx.imageSmoothingEnabled = true;
+  lctx.drawImage(sm.shape, sx, sy, sw, sh, 0, 0, VW, VH);
+  lctx.globalCompositeOperation = "source-over";
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(layer, 0, 0);
+  ctx.drawImage(sm.edge, sx, sy, sw, sh, 0, 0, VW, VH);
+  ctx.imageSmoothingEnabled = false;
+}
+
+/* ---------- Lake ---------- */
+
+const waterTile = Object.values(TILES).find((t) => t.water);
+
+// Shore colors. Soft and dark so the edge blends into the grass.
+const waterSm = buildSmooth((t) => t.water, 16, 0.35, 7, {
+  dark: [22, 82, 92],      // wet, darker ground just outside the water
+  darkStrength: 0.30,      // 0 = none, higher = darker
+  foam: [170, 220, 226],   // faint light line at the water's edge
+  foamStrength: 0.20,      // 0 = none, higher = brighter
+});
 
 // Draws the water picture over the whole screen, tiled and sliding slowly
 function waterTexture(size, driftX, driftY, alpha) {
@@ -212,31 +302,40 @@ function waterTexture(size, driftX, driftY, alpha) {
 }
 
 function drawWater(t) {
-  if (!waterMask) return;
-
-  // Part of the big mask that is on screen
-  const sx = (camera.x / TILE) * MS, sy = (camera.y / TILE) * MS;
-  const sw = (VW / TILE) * MS,       sh = (VH / TILE) * MS;
-
-  // Moving water picture on its own layer
-  lctx.globalCompositeOperation = "source-over";
-  lctx.clearRect(0, 0, VW, VH);
-  waterTexture(200,  t * 0.012,  t * 0.007, 1);
-  waterTexture(280, -t * 0.009,  t * 0.011, 0.4);
-
-  // Keep only the lake shape
-  lctx.globalCompositeOperation = "destination-in";
-  lctx.imageSmoothingEnabled = true;
-  lctx.drawImage(waterMask, sx, sy, sw, sh, 0, 0, VW, VH);
-
-  // Put lake on screen, then the soft shore shading on top
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(layer, 0, 0);
-  ctx.drawImage(shoreMask, sx, sy, sw, sh, 0, 0, VW, VH);
-  ctx.imageSmoothingEnabled = false;
+  if (!waterSm) return;
+  drawSmooth(waterSm, () => {
+    waterTexture(200,  t * 0.012,  t * 0.007, 1);
+    waterTexture(280, -t * 0.009,  t * 0.011, 0.4);
+  });
 }
 
-buildWaterMasks();
+/* ---------- Path ---------- */
+
+const pathTile = Object.values(TILES).find((t) => t.smooth);
+
+const pathSm = buildSmooth((t) => t.smooth, 12, 0.30, 8, {
+  dark: [60, 38, 16],      // faint worn edge where the path meets the grass
+  darkStrength: 0.22,      // 0 = none, higher = darker
+  foamStrength: 0,
+});
+
+function drawPath() {
+  if (!pathSm || !pathTile) return;
+  drawSmooth(pathSm, () => {
+    lctx.imageSmoothingEnabled = false;
+    const c0 = Math.floor(camera.x / TILE) - 1, c1 = Math.ceil((camera.x + VW) / TILE) + 1;
+    const r0 = Math.floor(camera.y / TILE) - 1, r1 = Math.ceil((camera.y + VH) / TILE) + 1;
+    for (let r = r0; r < r1; r++) {
+      for (let c = c0; c < c1; c++) {
+        paintTexture(
+          lctx, pathTile,
+          Math.round(c * TILE - camera.x), Math.round(r * TILE - camera.y),
+          TILE, c, r
+        );
+      }
+    }
+  });
+}
 
 /* ================= OBJECTS (bushes, trees) + PLAYER ================= */
 
@@ -276,11 +375,13 @@ function drawObjects() {
 /* ================= GAME ================= */
 
 function update() {
+  const sp = player.speed * (keys.run ? RUN_MULT : 1);
+
   let dx = 0, dy = 0;
-  if (keys.left) dx -= player.speed;
-  if (keys.right) dx += player.speed;
-  if (keys.up) dy -= player.speed;
-  if (keys.down) dy += player.speed;
+  if (keys.left) dx -= sp;
+  if (keys.right) dx += sp;
+  if (keys.up) dy -= sp;
+  if (keys.down) dy += sp;
 
   const oldX = player.x, oldY = player.y;
 
@@ -315,13 +416,14 @@ function draw(t) {
 
   const c0 = Math.floor(camera.x / TILE), c1 = Math.ceil((camera.x + VW) / TILE);
   const r0 = Math.floor(camera.y / TILE), r1 = Math.ceil((camera.y + VH) / TILE);
-  let anyWater = false;
+  let anyWater = false, anyPath = false;
 
   // 1) Ground
   for (let r = r0; r < r1; r++) {
     for (let c = c0; c < c1; c++) {
       const tile = tileAt(c, r);
       if (tile.water) anyWater = true;
+      if (tile.smooth) anyPath = true;
       drawGround(
         ctx,
         tile,
@@ -334,11 +436,15 @@ function draw(t) {
     }
   }
 
-  // 2) Water
+  // 2) Path and water (smooth shapes)
+  if (anyPath) drawPath();
   if (anyWater) drawWater(t);
 
   // 3) Bushes, trees and the player (back to front)
   drawObjects();
+
+  // 4) Message from the A button
+  drawToast();
 }
 
 function loop(t) {
