@@ -238,6 +238,41 @@ function drawWater(t) {
 
 buildWaterMasks();
 
+/* ================= OBJECTS (bushes, trees) + PLAYER ================= */
+
+// Extra tiles to check around the screen, because trees are wide and tall
+const OBJ_MARGIN_X = 4;     // left / right
+const OBJ_MARGIN_DOWN = 5;  // below the screen (their tops reach up into view)
+
+// Everything that stands up is drawn from back to front.
+// Things further up the screen are drawn first, so the player walks
+// behind a tree when he is above it, and in front when he is below it.
+function drawObjects() {
+  const c0 = Math.floor(camera.x / TILE) - OBJ_MARGIN_X;
+  const c1 = Math.ceil((camera.x + VW) / TILE) + OBJ_MARGIN_X;
+  const r0 = Math.floor(camera.y / TILE);
+  const r1 = Math.ceil((camera.y + VH) / TILE) + OBJ_MARGIN_DOWN;
+
+  const items = [];
+  for (let r = r0; r < r1; r++) {
+    for (let c = c0; c < c1; c++) {
+      const tile = TILES[getCh(c, r)];
+      if (tile && tile.sprite) {
+        items.push({
+          y: objectBaseY(r),
+          x: c,
+          draw: () => drawObject(ctx, tile, c, r, camera.x, camera.y),
+        });
+      }
+    }
+  }
+
+  items.push({ y: player.y + player.r, x: player.x / TILE, draw: drawPlayer });
+
+  items.sort((a, b) => (a.y - b.y) || (a.x - b.x));
+  for (const it of items) it.draw();
+}
+
 /* ================= GAME ================= */
 
 function update() {
@@ -282,6 +317,7 @@ function draw(t) {
   const r0 = Math.floor(camera.y / TILE), r1 = Math.ceil((camera.y + VH) / TILE);
   let anyWater = false;
 
+  // 1) Ground
   for (let r = r0; r < r1; r++) {
     for (let c = c0; c < c1; c++) {
       const tile = tileAt(c, r);
@@ -298,9 +334,11 @@ function draw(t) {
     }
   }
 
+  // 2) Water
   if (anyWater) drawWater(t);
 
-  drawPlayer();
+  // 3) Bushes, trees and the player (back to front)
+  drawObjects();
 }
 
 function loop(t) {
