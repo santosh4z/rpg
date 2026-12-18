@@ -82,3 +82,70 @@ button.act {
 #btnB { background: rgba(40, 80, 160, 0.85); }
 #btnA:active { background: rgba(220, 80, 80, 0.95); }
 #btnB:active { background: rgba(80, 130, 220, 0.95); }
+
+/* ================= HOME SCREEN + SAVE ================= */
+
+#home {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  background: radial-gradient(circle at 50% 35%, #2b4a2b, #0d1a0d 75%);
+}
+
+body.home-open #home { display: flex; }
+
+/* Hide the game controls while the home screen is open */
+body.home-open #controls,
+body.home-open #buttons,
+body.home-open #topbar { display: none; }
+
+#home h1 {
+  margin: 0;
+  font-size: clamp(40px, 12vh, 84px);
+  letter-spacing: 4px;
+  text-shadow: 0 4px 0 #000, 0 0 24px rgba(120, 220, 120, 0.45);
+}
+
+.menu {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+button.big {
+  width: min(70vw, 320px);
+  height: 62px;
+  font-size: 26px;
+  font-weight: bold;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: rgba(30, 60, 30, 0.9);
+}
+
+button.big:active { background: rgba(80, 150, 80, 0.95); }
+
+button.big:disabled {
+  opacity: 0.35;
+}
+
+/* Save / Home buttons, top right while playing */
+#topbar {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  z-index: 3;
+  display: flex;
+  gap: 10px;
+}
+
+button.small {
+  width: auto;
+  height: 42px;
+  padding: 0 16px;
+  font-size: 18px;
+  border-radius: 10px;
+}
