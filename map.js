@@ -28,6 +28,10 @@ box(60, 20, 10, 8, "#");
 fill(64, 27, 2, 1, ".");
 fill(10, 40, 30, 20, "#");
 fill(20, 45, 4, 15, ".");
+fill(8, 10, 1, 1, "T");
+fill(14, 12, 1, 1, "T");
+fill(10, 20, 1, 1, "T");
+fill(40, 30, 1, 1, "T");
 
 // ===== END STARTING MAP =====
 
@@ -36,18 +40,35 @@ const MAP = (typeof MAPDATA !== "undefined" && MAPDATA)
   : grid.map((row) => row.join(""));
 
 // color  = shown if the picture is missing
-// file   = your texture picture
-// under  = tile drawn first (so see-through pictures sit on top of it)
-// rotate = true: each tile is randomly rotated/flipped (hides repeating)
-// water  = true: drawn as one smooth animated lake in game.js
+// file   = flat texture picture
+// under  = tile drawn first
+// rotate = random rotate/flip
+// water  = smooth animated lake (game.js)
+// sprite = standing object (bush or tree), sorted so you can walk behind it
 const TILES = {
-  "#": { color: "#1b5e20", solid: true,  file: "tree.png",  under: "." },
+  "#": { color: "#2f7d32", solid: true,  under: ".", sprite: "bush" },
+  "T": { color: "#0d4d18", solid: true,  under: ".", sprite: "tree" },
   ".": { color: "#2e7d32", solid: false, file: "grass.png", rotate: true },
   "~": { color: "#1c8fc4", solid: true,  file: "water.png", under: ".", water: true },
   ",": { color: "#d7b56d", solid: false, file: "path.png",  rotate: true },
 };
 
-// Load the pictures
+// Standing objects
+// frames = how many pictures are in the file (side by side)
+// scale  = size in the game (bigger number = bigger objects)
+// use    = which pictures can appear (0 is the first one)
+const SPRITES = {
+  bush: {
+    file: "bushes.png", frames: 13, scale: 0.5,
+    use: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+  },
+  tree: {
+    file: "trees.png", frames: 5, scale: 1.35,
+    use: [0, 1, 2, 3, 4],
+  },
+};
+
+// Load flat texture pictures
 Object.keys(TILES).forEach((ch) => {
   const t = TILES[ch];
   t.ch = ch;
@@ -61,6 +82,20 @@ Object.keys(TILES).forEach((ch) => {
   t.image.src = t.file;
 });
 
+// Load object pictures
+Object.keys(SPRITES).forEach((name) => {
+  const sp = SPRITES[name];
+  sp.ready = false;
+  sp.image = new Image();
+  sp.image.onload = () => {
+    sp.fw = sp.image.width / sp.frames;
+    sp.fh = sp.image.height;
+    sp.ready = true;
+    if (typeof onTexturesLoaded === "function") onTexturesLoaded();
+  };
+  sp.image.src = sp.file;
+});
+
 // Same number every time for the same tile position
 function hash(c, r) {
   let n = Math.imul(c, 73856093) ^ Math.imul(r, 19349663);
@@ -69,7 +104,12 @@ function hash(c, r) {
   return n >>> 0;
 }
 
-// Draws the picture (rotated/flipped if allowed) or the plain color
+// Which picture this object uses (same every time for the same position)
+function pickFrame(sp, col, row) {
+  return sp.use[hash(col * 3 + 1, row * 7 + 2) % sp.use.length];
+}
+
+// Draws the flat picture (rotated/flipped if allowed) or the plain color
 function paintTexture(g, tile, x, y, size, col, row) {
   if (!tile.ready) {
     g.fillStyle = tile.color;
@@ -89,22 +129,67 @@ function paintTexture(g, tile, x, y, size, col, row) {
   g.restore();
 }
 
+// Small picture of an object inside one square (used by the editor)
+function drawSpriteIcon(g, tile, x, y, size, col, row) {
+  const sp = SPRITES[tile.sprite];
+  if (!sp || !sp.ready) {
+    g.fillStyle = tile.color;
+    g.fillRect(x, y, size, size);
+    return;
+  }
+  const f = pickFrame(sp, col, row);
+  const k = Math.min(size / sp.fw, size / sp.fh);
+  const dw = sp.fw * k, dh = sp.fh * k;
+  g.drawImage(sp.image, f * sp.fw, 0, sp.fw, sp.fh, x + (size - dw) / 2, y + size - dh, dw, dh);
+}
+
 // Draws one full tile (used by the editor)
 function drawTile(g, tile, x, y, size, col, row) {
   if (tile.under && TILES[tile.under]) {
     drawTile(g, TILES[tile.under], x, y, size, col, row);
   }
+  if (tile.sprite) {
+    drawSpriteIcon(g, tile, x, y, size, col, row);
+    return;
+  }
   paintTexture(g, tile, x, y, size, col, row);
 }
 
-// Draws the ground only (used by the game). Water tiles show only what is
-// under them, because the lake itself is drawn smoothly on top later.
+// Draws the ground only (used by the game). Water and objects are drawn
+// later, so here they only show the ground under them.
 function drawGround(g, tile, x, y, size, col, row) {
-  if (tile.water) {
+  if (tile.water || tile.sprite) {
     if (tile.under && TILES[tile.under]) {
       drawTile(g, TILES[tile.under], x, y, size, col, row);
     }
     return;
   }
   drawTile(g, tile, x, y, size, col, row);
+}
+
+// The line used to decide who is in front: the bottom of the tile row
+function objectBaseY(row) {
+  return (row + 1) * TILE - 6;
+}
+
+// Draws a standing object (bush or tree) on its tile
+function drawObject(g, tile, col, row, camX, camY) {
+  const sp = SPRITES[tile.sprite];
+  const cx = (col + 0.5) * TILE - camX;
+  const base = objectBaseY(row) - camY;
+
+  if (!sp || !sp.ready) {
+    g.fillStyle = tile.color;
+    g.fillRect(cx - TILE / 2, base - TILE + 6, TILE, TILE - 6);
+    return;
+  }
+
+  const f = pickFrame(sp, col, row);
+  const dw = sp.fw * sp.scale, dh = sp.fh * sp.scale;
+  g.imageSmoothingEnabled = true;
+  g.drawImage(
+    sp.image, f * sp.fw, 0, sp.fw, sp.fh,
+    Math.round(cx - dw / 2), Math.round(base - dh), Math.round(dw), Math.round(dh)
+  );
+  g.imageSmoothingEnabled = false;
 }
