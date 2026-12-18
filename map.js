@@ -22,7 +22,6 @@ function box(c, r, w, h, ch) {
 // ===== STARTING MAP (used only until you paste a map into mapdata.js) =====
 
 box(0, 0, COLS, ROWS, "#");
-fill(5, 5, 40, 2, ",");
 fill(20, 10, 15, 8, "~");
 box(60, 20, 10, 8, "#");
 fill(64, 27, 2, 1, ".");
@@ -39,6 +38,9 @@ const MAP = (typeof MAPDATA !== "undefined" && MAPDATA)
   ? MAPDATA
   : grid.map((row) => row.join(""));
 
+// Path blocks were removed: any old "," in the map becomes grass
+for (let i = 0; i < MAP.length; i++) MAP[i] = MAP[i].replace(/,/g, ".");
+
 // name   = shown when you press A on it
 // color  = shown if the picture is missing
 // file   = flat texture picture
@@ -53,7 +55,6 @@ const TILES = {
   "T": { name: "Tree",  color: "#0d4d18", solid: true,  under: ".", sprite: "tree" },
   ".": { name: "Grass", color: "#2e7d32", solid: false, file: "grass.png", rotate: true },
   "~": { name: "Water", color: "#1c8fc4", solid: true,  file: "water.png", under: ".", water: true },
-  ",": { name: "Path",  color: "#7a4a22", solid: false, file: "path.png",  rotate: true, under: ".", smooth: true },
 };
 
 // Standing objects
