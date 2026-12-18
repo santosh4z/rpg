@@ -2,32 +2,59 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#111111">
-  <title>My RPG</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#14251b">
+  <title>Wideland — Survival RPG</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <canvas id="game" width="1200" height="900"></canvas>
+  <canvas id="game" width="1200" height="900" aria-label="Game world"></canvas>
 
-  <div id="controls">
-    <button id="up">▲</button>
-    <div class="row">
-      <button id="left">◀</button>
-      <button id="down">▼</button>
-      <button id="right">▶</button>
+  <section id="mainMenu" class="screen active">
+    <div class="menu-card">
+      <div class="eyebrow">A WILDERNESS SURVIVAL ADVENTURE</div>
+      <h1>WIDELAND</h1>
+      <p class="tagline">A world waiting beyond the treeline.</p>
+      <div class="menu-actions">
+        <button id="newGameBtn" class="primary">New World</button>
+        <button id="continueBtn" class="secondary">Continue</button>
+        <button id="worldsBtn" class="secondary">My Worlds</button>
+      </div>
+      <div class="menu-foot">EXPLORE · GATHER · SURVIVE</div>
     </div>
-  </div>
+  </section>
 
-  <div id="buttons">
-    <button id="btnB" class="act">B</button>
-    <button id="btnA" class="act">A</button>
-  </div>
+  <section id="createScreen" class="screen">
+    <div class="panel">
+      <button class="back-btn" data-back>← Back</button>
+      <div class="eyebrow">BEGIN A NEW JOURNEY</div><h2>Create World</h2>
+      <label>World name<input id="worldName" maxlength="28" placeholder="My wilderness"></label>
+      <label>World seed<div class="seed-row"><input id="worldSeed" maxlength="24" placeholder="Random seed"><button id="randomSeedBtn" class="small-btn">Random</button></div></label>
+      <div class="world-info"><span>WORLD SIZE</span><strong>1000 × 1000 tiles</strong><span>CHUNK SIZE</span><strong>32 × 32 tiles</strong></div>
+      <button id="createWorldBtn" class="primary wide">Generate & Enter World</button>
+      <p class="hint">Leave the seed empty to create a random world. Reusing a seed recreates the same terrain.</p>
+    </div>
+  </section>
 
-  <script src="mapdata.js"></script>
-  <script src="map.js"></script>
-  <script src="game.js"></script>
+  <section id="worldsScreen" class="screen">
+    <div class="panel">
+      <button class="back-btn" data-back>← Back</button><div class="eyebrow">YOUR ADVENTURES</div><h2>My Worlds</h2>
+      <div id="worldList" class="world-list"></div>
+    </div>
+  </section>
+
+  <section id="pauseScreen" class="screen">
+    <div class="panel compact"><div class="eyebrow">TAKE A BREATHER</div><h2>Game Paused</h2>
+      <button id="resumeBtn" class="primary wide">Resume</button><button id="saveMenuBtn" class="secondary wide">Save & Main Menu</button>
+    </div>
+  </section>
+
+  <div id="gameHud"><div id="worldLabel"></div><button id="pauseBtn" aria-label="Pause">Ⅱ</button></div>
+  <div id="controls"><button id="up">▲</button><div class="row"><button id="left">◀</button><button id="down">▼</button><button id="right">▶</button></div></div>
+  <div id="buttons"><button id="btnB" class="act">B</button><button id="btnA" class="act">A</button></div>
+
+  <script src="mapdata.js"></script><script src="map.js"></script><script src="worldgen.js"></script><script src="game.js"></script>
 </body>
 </html>
