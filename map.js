@@ -39,18 +39,21 @@ const MAP = (typeof MAPDATA !== "undefined" && MAPDATA)
   ? MAPDATA
   : grid.map((row) => row.join(""));
 
+// name   = shown when you press A on it
 // color  = shown if the picture is missing
 // file   = flat texture picture
 // under  = tile drawn first
 // rotate = random rotate/flip
 // water  = smooth animated lake (game.js)
+// smooth = smooth rounded edges, like the lake (game.js)
 // sprite = standing object (bush or tree), sorted so you can walk behind it
+// solid  = true: you can not walk through it
 const TILES = {
-  "#": { color: "#2f7d32", solid: true,  under: ".", sprite: "bush" },
-  "T": { color: "#0d4d18", solid: true,  under: ".", sprite: "tree" },
-  ".": { color: "#2e7d32", solid: false, file: "grass.png", rotate: true },
-  "~": { color: "#1c8fc4", solid: true,  file: "water.png", under: ".", water: true },
-  ",": { color: "#d7b56d", solid: false, file: "path.png",  rotate: true },
+  "#": { name: "Bush",  color: "#2f7d32", solid: false, under: ".", sprite: "bush" },
+  "T": { name: "Tree",  color: "#0d4d18", solid: true,  under: ".", sprite: "tree" },
+  ".": { name: "Grass", color: "#2e7d32", solid: false, file: "grass.png", rotate: true },
+  "~": { name: "Water", color: "#1c8fc4", solid: true,  file: "water.png", under: ".", water: true },
+  ",": { name: "Path",  color: "#7a4a22", solid: false, file: "path.png",  rotate: true, under: ".", smooth: true },
 };
 
 // Standing objects
@@ -179,10 +182,10 @@ function drawTile(g, tile, x, y, size, col, row) {
   paintTexture(g, tile, x, y, size, col, row);
 }
 
-// Draws the ground only (used by the game). Water and objects are drawn
-// later, so here they only show the ground under them.
+// Draws the ground only (used by the game). Water, paths and objects are
+// drawn later, so here they only show the ground under them.
 function drawGround(g, tile, x, y, size, col, row) {
-  if (tile.water || tile.sprite) {
+  if (tile.water || tile.smooth || tile.sprite) {
     if (tile.under && TILES[tile.under]) {
       drawTile(g, TILES[tile.under], x, y, size, col, row);
     }
