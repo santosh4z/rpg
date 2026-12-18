@@ -116,11 +116,35 @@ function tileAt(col, row) {
   return TILES[getCh(col, row)] || OUTSIDE;
 }
 
+// Trees only block their trunk (small box at the bottom of the tile),
+// not the whole tile. Change these numbers to resize it.
+const TRUNK_HALF_W = 16;    // half width of the trunk box
+const TRUNK_TOP = 52;       // trunk box starts this far down the tile
+const TRUNK_BOTTOM = 92;    // and ends here
+
 function blocked(x, y) {
   const r = player.r;
   const pts = [[x - r, y - r], [x + r, y - r], [x - r, y + r], [x + r, y + r]];
-  return pts.some(([px, py]) =>
-    tileAt(Math.floor(px / TILE), Math.floor(py / TILE)).solid);
+  const hitTile = pts.some(([px, py]) => {
+    const t = tileAt(Math.floor(px / TILE), Math.floor(py / TILE));
+    return t.solid && !t.sprite;          // trees are handled below
+  });
+  if (hitTile) return true;
+
+  // Trunk boxes of nearby trees (box-to-box check)
+  const c0 = Math.floor((x - r) / TILE) - 1, c1 = Math.floor((x + r) / TILE) + 1;
+  const r0 = Math.floor((y - r) / TILE) - 1, r1 = Math.floor((y + r) / TILE) + 1;
+  for (let row = r0; row <= r1; row++) {
+    for (let col = c0; col <= c1; col++) {
+      const t = tileAt(col, row);
+      if (!(t.solid && t.sprite)) continue;
+      const cx = (col + 0.5) * TILE;
+      const left = cx - TRUNK_HALF_W, right = cx + TRUNK_HALF_W;
+      const top = row * TILE + TRUNK_TOP, bottom = row * TILE + TRUNK_BOTTOM;
+      if (x + r > left && x - r < right && y + r > top && y - r < bottom) return true;
+    }
+  }
+  return false;
 }
 
 /* ================= PICKUPS (small sticks and rocks) ================= */
@@ -192,17 +216,43 @@ function tryPickup() {
   return true;
 }
 
-// Small counter, top left (replaces the old Home button spot)
+// Inventory bar: 10 slots, bottom middle
+const SLOTS = 10, SLOT = 62, SLOT_GAP = 6;
+
 function drawHud() {
-  const txt = "STICK " + inv.stick + "   ROCK " + inv.rock;
-  ctx.font = "bold 26px 'Courier New', monospace";
-  const w = ctx.measureText(txt).width + 28;
-  ctx.fillStyle = "rgba(0,0,0,0.65)";
-  ctx.fillRect(14, 14, w, 44);
-  ctx.fillStyle = "#fff";
-  ctx.textBaseline = "middle";
-  ctx.fillText(txt, 28, 37);
-  ctx.textBaseline = "alphabetic";
+  const total = SLOTS * SLOT + (SLOTS - 1) * SLOT_GAP;
+  const x0 = (VW - total) / 2, y0 = VH - SLOT - 18;
+  const items = [];
+  Object.keys(inv).forEach((k) => { if (inv[k] > 0) items.push(k); });
+
+  for (let i = 0; i < SLOTS; i++) {
+    const x = x0 + i * (SLOT + SLOT_GAP);
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.fillRect(x, y0, SLOT, SLOT);
+    ctx.strokeStyle = "#000";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(x, y0, SLOT, SLOT);
+    ctx.strokeStyle = "rgba(255,255,255,0.35)";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 4, y0 + 4, SLOT - 8, SLOT - 8);
+
+    const kind = items[i];
+    if (!kind) continue;
+    const k = PICK_KINDS[kind];
+    if (k.ready) {
+      const s = Math.min((SLOT - 18) / k.fw, (SLOT - 18) / k.fh);
+      const dw = k.fw * s, dh = k.fh * s;
+      ctx.drawImage(k.image, 0, 0, k.fw, k.fh,
+        Math.round(x + (SLOT - dw) / 2), Math.round(y0 + (SLOT - dh) / 2), Math.round(dw), Math.round(dh));
+    }
+    ctx.font = "bold 20px 'Courier New', monospace";
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#000";
+    ctx.fillText(inv[kind], x + SLOT - 5, y0 + SLOT - 4);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(inv[kind], x + SLOT - 7, y0 + SLOT - 6);
+    ctx.textAlign = "start";
+  }
 }
 
 /* ================= A BUTTON (interact) ================= */
@@ -238,7 +288,7 @@ function drawToast() {
   ctx.font = "bold 34px sans-serif";
   const w = ctx.measureText(toast.text).width + 48;
   const h = 62;
-  const x = (VW - w) / 2, y = VH - h - 40;
+  const x = (VW - w) / 2, y = VH - h - 100;
   ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
   ctx.beginPath();
   if (ctx.roundRect) ctx.roundRect(x, y, w, h, 14);
