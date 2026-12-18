@@ -9,7 +9,7 @@
   <link rel="icon" href="icon.svg">
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="home-open">
   <canvas id="game" width="1200" height="900"></canvas>
 
   <div id="controls">
@@ -24,6 +24,21 @@
   <div id="buttons">
     <button id="btnB" class="act">B</button>
     <button id="btnA" class="act">A</button>
+  </div>
+
+  <!-- Top-right buttons, only visible while playing -->
+  <div id="topbar">
+    <button id="btnSave" class="small">💾 Save</button>
+    <button id="btnHome" class="small">🏠 Home</button>
+  </div>
+
+  <!-- Home screen -->
+  <div id="home">
+    <h1>My RPG</h1>
+    <div class="menu">
+      <button id="btnContinue" class="big">Continue</button>
+      <button id="btnNew" class="big">New Game</button>
+    </div>
   </div>
 
   <script src="mapdata.js"></script>
