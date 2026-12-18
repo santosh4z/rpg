@@ -83,7 +83,7 @@ button.act {
 #btnA:active { background: rgba(220, 80, 80, 0.95); }
 #btnB:active { background: rgba(80, 130, 220, 0.95); }
 
-/* ================= HOME SCREEN + SAVE ================= */
+/* ================= HOME SCREEN + SAVE (pixel style) ================= */
 
 #home {
   position: fixed;
@@ -93,59 +93,113 @@ button.act {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 28px;
-  background: radial-gradient(circle at 50% 35%, #2b4a2b, #0d1a0d 75%);
+  gap: 34px;
+  overflow: hidden;
+  font-family: "Courier New", monospace;
+  background: linear-gradient(#10182e 0%, #1d3b4a 55%, #2b5a34 100%);
+  animation: homeIn 0.7s ease-out;
 }
-
 body.home-open #home { display: flex; }
 
-/* Hide the game controls while the home screen is open */
 body.home-open #controls,
 body.home-open #buttons,
 body.home-open #topbar { display: none; }
 
-#home h1 {
-  margin: 0;
-  font-size: clamp(40px, 12vh, 84px);
-  letter-spacing: 4px;
-  text-shadow: 0 4px 0 #000, 0 0 24px rgba(120, 220, 120, 0.45);
+/* pixel hills at the bottom */
+#home .hills {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 26%;
+  background:
+    linear-gradient(#3f8a43 0 12px, #2e6e35 12px 24px, #245a2b 24px);
+  clip-path: polygon(0 40%, 8% 40%, 8% 25%, 20% 25%, 20% 40%, 34% 40%, 34% 15%,
+    50% 15%, 50% 35%, 66% 35%, 66% 20%, 80% 20%, 80% 40%, 92% 40%, 92% 30%,
+    100% 30%, 100% 100%, 0 100%);
 }
+
+/* twinkling pixel stars */
+#home .stars i {
+  position: absolute;
+  width: 6px; height: 6px;
+  background: #fff7c2;
+  animation: twinkle 3s steps(2) infinite;
+}
+#home .stars i:nth-child(1) { left: 10%; top: 12%; }
+#home .stars i:nth-child(2) { left: 24%; top: 28%; animation-delay: .5s; }
+#home .stars i:nth-child(3) { left: 38%; top: 8%;  animation-delay: 1s; }
+#home .stars i:nth-child(4) { left: 55%; top: 22%; animation-delay: 1.5s; }
+#home .stars i:nth-child(5) { left: 70%; top: 10%; animation-delay: .8s; }
+#home .stars i:nth-child(6) { left: 84%; top: 26%; animation-delay: 2s; }
+#home .stars i:nth-child(7) { left: 92%; top: 8%;  animation-delay: 1.2s; }
+#home .stars i:nth-child(8) { left: 6%;  top: 36%; animation-delay: 2.4s; }
+
+#home h1 {
+  position: relative;
+  margin: 0;
+  font-size: clamp(44px, 14vh, 92px);
+  letter-spacing: 6px;
+  color: #ffe27a;
+  text-shadow: 4px 4px 0 #b3541e, 8px 8px 0 #000;
+  animation: bob 3s ease-in-out infinite;
+}
+#home h1 span { color: #fff; }
 
 .menu {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
+.menu button:nth-child(1) { animation: slideUp .5s .15s both; }
+.menu button:nth-child(2) { animation: slideUp .5s .3s both; }
 
+/* chunky pixel button: stepped corners made with box-shadow */
 button.big {
-  width: min(70vw, 320px);
-  height: 62px;
-  font-size: 26px;
+  width: min(70vw, 300px);
+  height: 58px;
+  font-family: inherit;
+  font-size: 24px;
   font-weight: bold;
-  border: 2px solid rgba(255, 255, 255, 0.35);
-  background: rgba(30, 60, 30, 0.9);
+  letter-spacing: 3px;
+  color: #fff;
+  background: #2f6b34;
+  border: none;
+  border-radius: 0;
+  box-shadow:
+    inset -4px -4px 0 #1b4a20, inset 4px 4px 0 #5fae5f,
+    0 0 0 4px #000, 4px 4px 0 4px #000;
 }
-
-button.big:active { background: rgba(80, 150, 80, 0.95); }
-
-button.big:disabled {
-  opacity: 0.35;
+button.big:active {
+  background: #3f8a43;
+  transform: translate(3px, 3px);
+  box-shadow:
+    inset 4px 4px 0 #1b4a20, inset -4px -4px 0 #5fae5f, 0 0 0 4px #000;
 }
+button.big:disabled { opacity: 0.4; }
 
-/* Save / Home buttons, top right while playing */
+/* small pixel SAVE box, top right while playing */
 #topbar {
   position: fixed;
   top: calc(10px + env(safe-area-inset-top, 0px));
-  right: calc(12px + env(safe-area-inset-right, 0px));
+  right: calc(14px + env(safe-area-inset-right, 0px));
   z-index: 3;
-  display: flex;
-  gap: 10px;
 }
-
 button.small {
   width: auto;
-  height: 42px;
-  padding: 0 16px;
-  font-size: 18px;
-  border-radius: 10px;
+  height: 34px;
+  padding: 0 12px;
+  font-family: "Courier New", monospace;
+  font-size: 15px;
+  font-weight: bold;
+  letter-spacing: 2px;
+  color: #fff;
+  background: rgba(20, 30, 20, 0.85);
+  border-radius: 0;
+  box-shadow: 0 0 0 3px #000, inset 0 0 0 2px #7fbf7f;
 }
+button.small:active { background: rgba(80, 150, 80, 0.95); }
+
+@keyframes homeIn   { from { opacity: 0; } to { opacity: 1; } }
+@keyframes slideUp  { from { opacity: 0; transform: translateY(30px); } to { opacity: 1; transform: none; } }
+@keyframes bob      { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
+@keyframes twinkle  { 0%,100% { opacity: 1; } 50% { opacity: 0.15; } }
