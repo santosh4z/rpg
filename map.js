@@ -196,15 +196,24 @@ function drawGround(g, tile, x, y, size, col, row) {
 }
 
 // The line used to decide who is in front: the bottom of the tile row
-function objectBaseY(row) {
-  return (row + 1) * TILE - 6;
+function objectBaseY(row, col) {
+  return (row + 1) * TILE - 6 + treeOffset(col, row).y;
+}
+
+// Trees sit in one of the 4 corners of their tile (random but fixed per tile)
+const TREE_OFF_X = 24, TREE_OFF_Y = 16;
+function treeOffset(col, row) {
+  if (col === undefined || (MAP[row] || "")[col] !== "T") return { x: 0, y: 0 };
+  const h = hash(col * 13 + 7, row * 29 + 3);
+  return { x: (h & 1) ? TREE_OFF_X : -TREE_OFF_X, y: (h & 2) ? TREE_OFF_Y : -TREE_OFF_Y };
 }
 
 // Draws a standing object (bush or tree) on its tile
 function drawObject(g, tile, col, row, camX, camY) {
   const sp = SPRITES[tile.sprite];
-  const cx = (col + 0.5) * TILE - camX;
-  const base = objectBaseY(row) - camY;
+  const off = treeOffset(col, row);
+  const cx = (col + 0.5) * TILE - camX + off.x;
+  const base = objectBaseY(row, col) - camY;
 
   if (!sp || !sp.ready) {
     g.fillStyle = tile.color;
