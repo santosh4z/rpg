@@ -123,6 +123,88 @@ function blocked(x, y) {
     tileAt(Math.floor(px / TILE), Math.floor(py / TILE)).solid);
 }
 
+/* ================= PICKUPS (small sticks and rocks) ================= */
+
+const PICK_CHANCE = 20;     // percent of grass tiles that hold an item
+const PICK_RANGE = 110;     // how close you must be to pick one up (A button)
+const PICK_KINDS = {
+  stick: { file: "sticks.png", frames: 6, width: 44, label: "Stick" },
+  rock:  { file: "rocks.png",  frames: 6, width: 38, label: "Rock" },
+};
+Object.values(PICK_KINDS).forEach((k) => {
+  k.ready = false;
+  k.image = new Image();
+  k.image.onload = () => { k.fw = k.image.width / k.frames; k.fh = k.image.height; k.ready = true; };
+  k.image.src = k.file;
+});
+
+let inv = { stick: 0, rock: 0 };
+let taken = new Set();      // "col,row" of items already picked up
+
+// Item on a grass tile (same every time), or null
+function pickupAt(c, r) {
+  if (getCh(c, r) !== "." || taken.has(c + "," + r)) return null;
+  const h = hash(c * 17 + 5, r * 31 + 9);
+  if (h % 100 >= PICK_CHANCE) return null;
+  const kind = (h >>> 8) & 1 ? "rock" : "stick";
+  return {
+    kind, frame: (h >>> 12) % 6,
+    x: (c + 0.5) * TILE + (((h >>> 16) % 41) - 20),
+    y: (r + 0.5) * TILE + (((h >>> 22) % 41) - 20),
+    key: c + "," + r,
+  };
+}
+
+function drawPickups() {
+  const c0 = Math.floor(camera.x / TILE), c1 = Math.ceil((camera.x + VW) / TILE);
+  const r0 = Math.floor(camera.y / TILE), r1 = Math.ceil((camera.y + VH) / TILE);
+  ctx.imageSmoothingEnabled = false;
+  for (let r = r0; r < r1; r++) {
+    for (let c = c0; c < c1; c++) {
+      const it = pickupAt(c, r);
+      if (!it) continue;
+      const k = PICK_KINDS[it.kind];
+      if (!k.ready) continue;
+      const s = k.width / k.fw, dh = k.fh * s;
+      ctx.drawImage(k.image, it.frame * k.fw, 0, k.fw, k.fh,
+        Math.round(it.x - camera.x - k.width / 2), Math.round(it.y - camera.y - dh / 2),
+        Math.round(k.width), Math.round(dh));
+    }
+  }
+}
+
+// Picks up the closest item near the player. Returns true if it did.
+function tryPickup() {
+  const pc = Math.floor(player.x / TILE), pr = Math.floor(player.y / TILE);
+  let best = null, bd = PICK_RANGE;
+  for (let r = pr - 2; r <= pr + 2; r++) {
+    for (let c = pc - 2; c <= pc + 2; c++) {
+      const it = pickupAt(c, r);
+      if (!it) continue;
+      const d = Math.hypot(it.x - player.x, it.y - (player.y + player.r / 2));
+      if (d < bd) { bd = d; best = it; }
+    }
+  }
+  if (!best) return false;
+  taken.add(best.key);
+  inv[best.kind]++;
+  showToast("+1 " + PICK_KINDS[best.kind].label);
+  return true;
+}
+
+// Small counter, top left (replaces the old Home button spot)
+function drawHud() {
+  const txt = "STICK " + inv.stick + "   ROCK " + inv.rock;
+  ctx.font = "bold 26px 'Courier New', monospace";
+  const w = ctx.measureText(txt).width + 28;
+  ctx.fillStyle = "rgba(0,0,0,0.65)";
+  ctx.fillRect(14, 14, w, 44);
+  ctx.fillStyle = "#fff";
+  ctx.textBaseline = "middle";
+  ctx.fillText(txt, 28, 37);
+  ctx.textBaseline = "alphabetic";
+}
+
 /* ================= A BUTTON (interact) ================= */
 
 let toast = { text: "", until: 0 };
@@ -141,6 +223,7 @@ function onInteract(info) {
 
 function interact() {
   if (state !== "play") return;
+  if (tryPickup()) return;
   const v = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[player.dir];
   // A point just in front of the character
   const fx = player.x + v[0] * (player.r + 30);
@@ -169,7 +252,7 @@ function drawToast() {
   ctx.textBaseline = "alphabetic";
 }
 
-/* ================= SMOOTH SHAPES (lake and path) ================= */
+/* ================= SMOOTH SHAPES (lake) ================= */
 
 const layer = document.createElement("canvas");
 layer.width = VW;
@@ -310,34 +393,6 @@ function drawWater(t) {
   });
 }
 
-/* ---------- Path ---------- */
-
-const pathTile = Object.values(TILES).find((t) => t.smooth);
-
-const pathSm = buildSmooth((t) => t.smooth, 12, 0.30, 8, {
-  dark: [60, 38, 16],      // faint worn edge where the path meets the grass
-  darkStrength: 0.22,      // 0 = none, higher = darker
-  foamStrength: 0,
-});
-
-function drawPath() {
-  if (!pathSm || !pathTile) return;
-  drawSmooth(pathSm, () => {
-    lctx.imageSmoothingEnabled = false;
-    const c0 = Math.floor(camera.x / TILE) - 1, c1 = Math.ceil((camera.x + VW) / TILE) + 1;
-    const r0 = Math.floor(camera.y / TILE) - 1, r1 = Math.ceil((camera.y + VH) / TILE) + 1;
-    for (let r = r0; r < r1; r++) {
-      for (let c = c0; c < c1; c++) {
-        paintTexture(
-          lctx, pathTile,
-          Math.round(c * TILE - camera.x), Math.round(r * TILE - camera.y),
-          TILE, c, r
-        );
-      }
-    }
-  });
-}
-
 /* ================= OBJECTS (bushes, trees) + PLAYER ================= */
 
 // Extra tiles to check around the screen, because trees are wide and tall
@@ -376,7 +431,7 @@ function drawObjects() {
 /* ================= HOME SCREEN + SAVE ================= */
 
 const SAVE_KEY = "my-rpg-save-v1";
-const START = { x: 2.5 * TILE, y: 1.5 * TILE, dir: "down" };
+const START = { x: 2.5 * TILE, y: 1.5 * TILE, dir: "down", inv: { stick: 0, rock: 0 }, taken: [] };
 
 let state = "home";   // "home" or "play"
 
@@ -387,6 +442,8 @@ function getSaveData() {
     x: player.x,
     y: player.y,
     dir: player.dir,
+    inv: inv,
+    taken: Array.from(taken),
     savedAt: Date.now(),
   };
 }
@@ -395,6 +452,8 @@ function applySaveData(d) {
   player.x = d.x;
   player.y = d.y;
   player.dir = d.dir || "down";
+  inv = d.inv || { stick: 0, rock: 0 };
+  taken = new Set(d.taken || []);
   player.moving = false;
   player.dist = 0;
   // Put the camera on the player right away (no one-frame jump)
@@ -475,7 +534,6 @@ function bindClick(id, fn) {
 bindClick("btnNew", newGame);
 bindClick("btnContinue", continueGame);
 bindClick("btnSave", saveGame);
-bindClick("btnHome", showHome);
 
 showHome();
 
@@ -523,14 +581,13 @@ function draw(t) {
 
   const c0 = Math.floor(camera.x / TILE), c1 = Math.ceil((camera.x + VW) / TILE);
   const r0 = Math.floor(camera.y / TILE), r1 = Math.ceil((camera.y + VH) / TILE);
-  let anyWater = false, anyPath = false;
+  let anyWater = false;
 
   // 1) Ground
   for (let r = r0; r < r1; r++) {
     for (let c = c0; c < c1; c++) {
       const tile = tileAt(c, r);
       if (tile.water) anyWater = true;
-      if (tile.smooth) anyPath = true;
       drawGround(
         ctx,
         tile,
@@ -543,14 +600,15 @@ function draw(t) {
     }
   }
 
-  // 2) Path and water (smooth shapes)
-  if (anyPath) drawPath();
+  // 2) Water (smooth shape), then small pickups on the ground
   if (anyWater) drawWater(t);
+  drawPickups();
 
   // 3) Bushes, trees and the player (back to front)
   drawObjects();
 
-  // 4) Message from the A button
+  // 4) Item counter and message from the A button
+  drawHud();
   drawToast();
 }
 
