@@ -7,9 +7,64 @@ ctx.imageSmoothingEnabled = false; // keeps pixel art sharp
 const VW = 1200, VH = 900;
 const world = { w: MAP[0].length * TILE, h: MAP.length * TILE };
 
-const player = { x: 2.5 * TILE, y: 1.5 * TILE, r: 34, speed: 8 };
+const player = {
+  x: 2.5 * TILE, y: 1.5 * TILE, r: 34, speed: 8,
+  dir: "down",    // which way the character faces
+  dist: 0,        // distance walked since the last stop (drives the animation)
+  moving: false,
+};
 const camera = { x: 0, y: 0 };
 const keys = { up: false, down: false, left: false, right: false };
+
+/* ================= CHARACTER SPRITE ================= */
+
+const SPRITE_H = 120;   // how tall the character is drawn (game pixels)
+const STEP_DIST = 36;   // distance per animation frame (smaller = faster legs)
+const WALK = [0, 1, 2, 1];                       // column order of a walk cycle
+const DIR_ROW = { down: 0, left: 1, right: 2, up: 3 };  // row of each direction
+const IDLE_FRAME = 1;   // middle column = standing
+
+const sprite = new Image();
+sprite.ready = false;
+sprite.onload = () => { sprite.ready = true; };
+sprite.src = "player.png";
+
+function drawPlayer() {
+  const px = player.x - camera.x;
+  const py = player.y - camera.y;
+
+  // Fallback: the old ball, if player.png is missing
+  if (!sprite.ready) {
+    ctx.beginPath();
+    ctx.arc(px, py, player.r, 0, Math.PI * 2);
+    ctx.fillStyle = "#e53935";
+    ctx.fill();
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    return;
+  }
+
+  const fw = sprite.width / 3;
+  const fh = sprite.height / 4;
+  const scale = SPRITE_H / fh;
+  const dw = fw * scale;
+
+  const col = player.moving
+    ? WALK[Math.floor(player.dist / STEP_DIST) % WALK.length]
+    : IDLE_FRAME;
+  const row = DIR_ROW[player.dir];
+
+  // Feet sit at the bottom of the collision box
+  const dx = Math.round(px - dw / 2);
+  const dy = Math.round(py + player.r - SPRITE_H);
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(sprite, col * fw, row * fh, fw, fh, dx, dy, Math.round(dw), SPRITE_H);
+  ctx.imageSmoothingEnabled = false;
+}
+
+/* ================= INPUT ================= */
 
 const keyMap = {
   ArrowUp: "up", w: "up", ArrowDown: "down", s: "down",
@@ -54,8 +109,14 @@ function blocked(x, y) {
 const MS = 16;            // mask pixels per tile (higher = sharper, more memory)
 const SHORE_SOFT = 0.35;  // how round the shoreline is (in tiles)
 
+// Shore colors. They are soft and dark so the edge blends into the grass.
+const SHORE_DARK = [22, 82, 92];     // wet, darker ground just outside the water
+const SHORE_FOAM = [170, 220, 226];  // faint light line at the water's edge
+const SHORE_DARK_STRENGTH = 0.30;    // 0 = none, higher = darker
+const SHORE_FOAM_STRENGTH = 0.20;    // 0 = none, higher = brighter
+
 let waterMask = null;     // shape of the lake
-let shoreMask = null;     // wet-shore glow + foam line
+let shoreMask = null;     // wet-shore shading + faint foam
 
 const waterTile = Object.values(TILES).find((t) => t.water);
 
@@ -98,7 +159,7 @@ function buildWaterMasks() {
   blur.width = 0;
 
   // 3) Cut the blur at 50% -> smooth shoreline shape.
-  //    Also make a soft glow outside and a thin foam line at the edge.
+  //    Also make the soft shading outside and a faint foam line at the edge.
   const wImg = new ImageData(W, H);
   const sImg = new ImageData(W, H);
   const w = wImg.data, s = sImg.data;
@@ -106,20 +167,20 @@ function buildWaterMasks() {
   for (let p = 0; p < src.length; p += 4) {
     const a = src[p + 3] / 255;
 
-    // water shape
-    let m = (a - 0.5) * 10 + 0.5;
+    // water shape (slightly soft edge so it melts into the shore)
+    let m = (a - 0.5) * 7 + 0.5;
     m = m < 0 ? 0 : m > 1 ? 1 : m;
     w[p] = w[p + 1] = w[p + 2] = 255;
     w[p + 3] = m * 255;
 
-    // wet-shore glow (outside) + foam (right at the edge)
-    const halo = a < 0.5 ? 0.4 * smooth01((a - 0.06) / 0.44) : 0;
-    const foam = 0.7 * Math.max(0, 1 - Math.abs(a - 0.56) / 0.1);
-    const alpha = Math.max(halo, foam);
-    const mix = foam / (foam + halo + 0.0001);
-    s[p]     = 140 + (255 - 140) * mix;
-    s[p + 1] = 205 + (255 - 205) * mix;
-    s[p + 2] = 225 + (255 - 225) * mix;
+    // dark wet-shore (outside) + faint foam (right at the edge)
+    const dark = a < 0.5 ? SHORE_DARK_STRENGTH * smooth01((a - 0.06) / 0.44) : 0;
+    const foam = SHORE_FOAM_STRENGTH * Math.max(0, 1 - Math.abs(a - 0.56) / 0.12);
+    const alpha = Math.max(dark, foam);
+    const mix = foam / (foam + dark + 0.0001);
+    s[p]     = SHORE_DARK[0] + (SHORE_FOAM[0] - SHORE_DARK[0]) * mix;
+    s[p + 1] = SHORE_DARK[1] + (SHORE_FOAM[1] - SHORE_DARK[1]) * mix;
+    s[p + 2] = SHORE_DARK[2] + (SHORE_FOAM[2] - SHORE_DARK[2]) * mix;
     s[p + 3] = alpha * 255;
   }
 
@@ -168,7 +229,7 @@ function drawWater(t) {
   lctx.imageSmoothingEnabled = true;
   lctx.drawImage(waterMask, sx, sy, sw, sh, 0, 0, VW, VH);
 
-  // Put lake on screen, then shore glow + foam on top
+  // Put lake on screen, then the soft shore shading on top
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(layer, 0, 0);
   ctx.drawImage(shoreMask, sx, sy, sw, sh, 0, 0, VW, VH);
@@ -186,8 +247,28 @@ function update() {
   if (keys.up) dy -= player.speed;
   if (keys.down) dy += player.speed;
 
+  const oldX = player.x, oldY = player.y;
+
   if (!blocked(player.x + dx, player.y)) player.x += dx;
   if (!blocked(player.x, player.y + dy)) player.y += dy;
+
+  // Which way to face (follows the buttons, even when pushing a wall)
+  if (dx !== 0 && dy !== 0) {
+    // Diagonal: keep the current direction if it is one of the two
+    const ok = (dx < 0 && player.dir === "left") || (dx > 0 && player.dir === "right") ||
+               (dy < 0 && player.dir === "up")   || (dy > 0 && player.dir === "down");
+    if (!ok) player.dir = dx < 0 ? "left" : "right";
+  } else if (dx !== 0) {
+    player.dir = dx < 0 ? "left" : "right";
+  } else if (dy !== 0) {
+    player.dir = dy < 0 ? "up" : "down";
+  }
+
+  // Animation follows the distance really walked, so it matches the speed
+  const moved = Math.hypot(player.x - oldX, player.y - oldY);
+  player.moving = moved > 0;
+  if (player.moving) player.dist += moved;
+  else player.dist = 0;
 
   camera.x = Math.max(0, Math.min(world.w - VW, player.x - VW / 2));
   camera.y = Math.max(0, Math.min(world.h - VH, player.y - VH / 2));
@@ -219,13 +300,7 @@ function draw(t) {
 
   if (anyWater) drawWater(t);
 
-  ctx.beginPath();
-  ctx.arc(player.x - camera.x, player.y - camera.y, player.r, 0, Math.PI * 2);
-  ctx.fillStyle = "#e53935";
-  ctx.fill();
-  ctx.strokeStyle = "#fff";
-  ctx.lineWidth = 3;
-  ctx.stroke();
+  drawPlayer();
 }
 
 function loop(t) {
