@@ -54,16 +54,27 @@ const TILES = {
 };
 
 // Standing objects
-// frames = how many pictures are in the file (side by side)
-// scale  = size in the game (bigger number = bigger objects)
-// use    = which pictures can appear (0 is the first one)
+// frames  = how many pictures are in the file (side by side, counting from 0)
+// scale   = base size in the game (bigger number = bigger objects)
+// sizeMin / sizeMax = random size range. Each object gets its own size
+//           between scale*sizeMin and scale*sizeMax.
+// use     = pictures used most of the time
+// rare    = pictures used only sometimes (rareChance = how often, 0.2 = 20%)
+//
+// Bush pictures: 0 cattails, 1 leafy, 2 golden grass, 3 broad leaves, 4 fern,
+// 5 white flowers, 6 pink flowers, 7 red berries, 8 yellow flowers,
+// 9 purple flowers, 10 striped leaves, 11 spiky, 12 blue flowers
 const SPRITES = {
   bush: {
-    file: "bushes.png", frames: 13, scale: 0.5,
-    use: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    file: "bushes.png", frames: 13,
+    scale: 0.45, sizeMin: 0.7, sizeMax: 1.1,
+    use: [0, 1, 3, 4, 11],              // plain green, no flowers (80%)
+    rare: [5, 6, 7, 8, 9, 12],          // colorful flowers and berries (20%)
+    rareChance: 0.2,
   },
   tree: {
-    file: "trees.png", frames: 5, scale: 1.35,
+    file: "trees.png", frames: 5,
+    scale: 1.35, sizeMin: 1, sizeMax: 1,
     use: [0, 1, 2, 3, 4],
   },
 };
@@ -106,7 +117,20 @@ function hash(c, r) {
 
 // Which picture this object uses (same every time for the same position)
 function pickFrame(sp, col, row) {
-  return sp.use[hash(col * 3 + 1, row * 7 + 2) % sp.use.length];
+  const h = hash(col * 3 + 1, row * 7 + 2);
+  if (sp.rare && sp.rare.length) {
+    const roll = (h % 1000) / 1000;
+    const list = roll < sp.rareChance ? sp.rare : sp.use;
+    return list[(h >>> 10) % list.length];
+  }
+  return sp.use[h % sp.use.length];
+}
+
+// Random size for this object (same every time for the same position)
+function sizeFactor(sp, col, row) {
+  const h = hash(col * 5 + 3, row * 11 + 7);
+  const t = (h % 1000) / 1000;
+  return sp.scale * (sp.sizeMin + (sp.sizeMax - sp.sizeMin) * t);
 }
 
 // Draws the flat picture (rotated/flipped if allowed) or the plain color
@@ -185,7 +209,8 @@ function drawObject(g, tile, col, row, camX, camY) {
   }
 
   const f = pickFrame(sp, col, row);
-  const dw = sp.fw * sp.scale, dh = sp.fh * sp.scale;
+  const k = sizeFactor(sp, col, row);
+  const dw = sp.fw * k, dh = sp.fh * k;
   g.imageSmoothingEnabled = true;
   g.drawImage(
     sp.image, f * sp.fw, 0, sp.fw, sp.fh,
