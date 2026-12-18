@@ -41,6 +41,21 @@ canvas {
   gap: 8px;
 }
 
+/* A and B buttons float at the bottom right */
+#buttons {
+  position: fixed;
+  right: calc(20px + env(safe-area-inset-right, 0px));
+  bottom: 24px;
+  z-index: 2;
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+}
+
+#btnA {
+  margin-bottom: 52px;   /* A sits higher than B */
+}
+
 button {
   width: 64px;
   height: 64px;
@@ -54,3 +69,16 @@ button {
 button:active {
   background: rgba(120, 120, 120, 0.9);
 }
+
+button.act {
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  font-size: 30px;
+  font-weight: bold;
+}
+
+#btnA { background: rgba(160, 40, 40, 0.85); }
+#btnB { background: rgba(40, 80, 160, 0.85); }
+#btnA:active { background: rgba(220, 80, 80, 0.95); }
+#btnB:active { background: rgba(80, 130, 220, 0.95); }
