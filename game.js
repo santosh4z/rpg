@@ -138,9 +138,10 @@ function blocked(x, y) {
     for (let col = c0; col <= c1; col++) {
       const t = tileAt(col, row);
       if (!(t.solid && t.sprite)) continue;
-      const cx = (col + 0.5) * TILE;
+      const off = treeOffset(col, row);
+      const cx = (col + 0.5) * TILE + off.x;
       const left = cx - TRUNK_HALF_W, right = cx + TRUNK_HALF_W;
-      const top = row * TILE + TRUNK_TOP, bottom = row * TILE + TRUNK_BOTTOM;
+      const top = row * TILE + TRUNK_TOP + off.y, bottom = row * TILE + TRUNK_BOTTOM + off.y;
       if (x + r > left && x - r < right && y + r > top && y - r < bottom) return true;
     }
   }
@@ -464,7 +465,7 @@ function drawObjects() {
       const tile = TILES[getCh(c, r)];
       if (tile && tile.sprite) {
         items.push({
-          y: objectBaseY(r),
+          y: objectBaseY(r, c),
           x: c,
           draw: () => drawObject(ctx, tile, c, r, camera.x, camera.y),
         });
