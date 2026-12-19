@@ -54,7 +54,7 @@ const TILES = {
   "#": { name: "Bush",  color: "#2f7d32", solid: false, under: ".", sprite: "bush" },
   "T": { name: "Tree",  color: "#0d4d18", solid: true,  under: ".", sprite: "tree" },
   ".": { name: "Grass", color: "#2e7d32", solid: false, file: "grass.png", rotate: true },
-  "~": { name: "Water", color: "#1c8fc4", solid: true,  file: "water.png", under: ".", water: true },
+  "~": { name: "Water", color: "#1c8fc4", solid: false, file: "water.png", under: ".", water: true },  // shallow edge is walkable, deep middle is blocked in game.js
 };
 
 // Standing objects
