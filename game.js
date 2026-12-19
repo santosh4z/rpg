@@ -450,9 +450,9 @@ function drawSmooth(sm, paint) {
   ctx.imageSmoothingEnabled = false;
 }
 
-/* ---------- Lake: mostly deep water, with a few shallow spots you can wade in ---------- */
+/* ---------- Lake: deep water in the middle, a thin shallow outline you can wade in ---------- */
 
-const WATER_SHALLOW_PERCENT = 5;   // about 5% of the water is shallow (walkable), the rest is deep
+const SHALLOW_TINT = 0.08;         // how much lighter the walkable outline is (0 = same as deep water)
 const WADE_MULT = 0.7;             // walking speed in shallow water (1 = normal)
 const WP = 3;                      // one water "pixel" = 3 screen pixels (same chunky size as the grass tufts)
 const WTS = 64;                    // size of the repeating wave patterns, in water pixels
@@ -467,9 +467,9 @@ const WATER_DEPTH = (() => {
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < WATER_COLS; c++) {
       if (!isWaterTile(c, r)) continue;
-      let depth = 3;
+      let depth = 2;
       search:
-      for (let k = 1; k <= 2; k++) {
+      for (let k = 1; k <= 1; k++) {
         for (let dy = -k; dy <= k; dy++) {
           for (let dx = -k; dx <= k; dx++) {
             if (Math.max(Math.abs(dx), Math.abs(dy)) !== k) continue;
@@ -483,48 +483,12 @@ const WATER_DEPTH = (() => {
   return d;
 })();
 
-// Smooth random 0..1 (value noise): neighbouring tiles get similar numbers
-function waterNoise(x, y, seed) {
-  const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
-  const v = (i, j) => (hash(i * 7 + seed * 131, j * 13 + seed * 71) % 1000) / 1000;
-  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
-  const a = v(x0, y0), b = v(x0 + 1, y0), c = v(x0, y0 + 1), d = v(x0 + 1, y0 + 1);
-  return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
-}
-
 // 0 = no water, 1 = shallow (walkable), 2 = deep (blocked)
-// Shallow spots are irregular patches along the shore, plus a few sandbar bumps next to them.
+// Shallow is the thin outline of water right at the shore of lakes and rivers.
+// Narrow rivers are shallow all the way across, so you can wade through them.
 const WATER_KIND = (() => {
-  const rows = MAP.length, kind = new Uint8Array(rows * WATER_COLS);
-  const shore = [], mid = [];
-  let total = 0;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < WATER_COLS; c++) {
-      if (!isWaterTile(c, r)) continue;
-      const i = r * WATER_COLS + c;
-      kind[i] = 2;
-      total++;
-      const dpt = WATER_DEPTH[i];
-      if (dpt === 1) shore.push({ i, c, r, n: waterNoise(c / 3, r / 3, 1) });
-      else if (dpt === 2) mid.push({ i, c, r, n: waterNoise(c / 2.5, r / 2.5, 2) });
-    }
-  }
-  const target = Math.ceil(total * WATER_SHALLOW_PERCENT / 100);
-  let count = 0;
-  shore.sort((a, b) => a.n - b.n);
-  for (const s of shore) { if (count >= target * 0.8) break; kind[s.i] = 1; count++; }
-  mid.sort((a, b) => a.n - b.n);
-  for (const m of mid) {
-    if (count >= target) break;
-    let near = false;
-    for (let dy = -1; dy <= 1 && !near; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const cc = m.c + dx, rr = m.r + dy;
-        if (cc >= 0 && rr >= 0 && cc < WATER_COLS && rr < rows && kind[rr * WATER_COLS + cc] === 1) { near = true; break; }
-      }
-    }
-    if (near) { kind[m.i] = 1; count++; }
-  }
+  const kind = new Uint8Array(WATER_DEPTH.length);
+  for (let i = 0; i < kind.length; i++) kind[i] = WATER_DEPTH[i] === 0 ? 0 : (WATER_DEPTH[i] === 1 ? 1 : 2);
   return kind;
 })();
 
@@ -543,23 +507,21 @@ function feetInWater() {
   return waterKind(Math.floor(player.x / TILE), Math.floor((player.y + player.r) / TILE)) > 0;
 }
 
-// Soft shapes: whole lake, the shallow patches, and a band along the shore (for foam)
+// Soft shapes: the whole lake and the shallow outline along the shore (also used for foam)
 const NO_EDGE = { dark: [0, 0, 0], darkStrength: 0, foamStrength: 0 };
 const waterSm = buildSmooth((t) => t.water, 16, 0.35, 12, {
   dark: [44, 62, 36],      // wet, darker ground just outside the water
   darkStrength: 0.30,      // 0 = none, higher = darker
   foamStrength: 0,
 });
-const shallowSm = buildSmooth((t, c, r) => waterKind(c, r) === 1, 16, 0.8, 1.8, NO_EDGE);
 const foamSm = buildSmooth((t, c, r) => waterDepth(c, r) === 1, 16, 0.4, 2.6, NO_EDGE);
 
 // ---- water pictures, drawn in code once (no image files needed) ----
 let wl = null, wlx = null, wd = null, wdx = null;   // two small working layers
 const wpat = {};
 
-// Colours: deep and shallow are close, so they blend like real water
+// Water colours (deep and shallow use the same water, no separate texture)
 const DEEP_COLORS = ["#1f6f8f", "#23799a", "#2884a3", "#2e8fac", "#369ab4"];
-const SHALLOW_COLORS = ["#348fa8", "#3d9bad", "#48a7b2", "#55b2b4", "#64bdb6"];
 
 function waterInit() {
   const mkC = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
@@ -609,7 +571,6 @@ function waterInit() {
   };
   wpat.deepA = mottle(DEEP_COLORS, 2, 4, 4, 9);       // patches are wider than tall, like water
   wpat.deepB = mottle(DEEP_COLORS, 2, 5, 4, 8);
-  wpat.shalA = mottle(SHALLOW_COLORS, 2, 4, 4, 9);
 
   // Sparse wave lines (light crests and dark troughs), two layers that drift apart
   wpat.waveA = tile((g) => {
@@ -643,13 +604,6 @@ function waterInit() {
       g.fillStyle = "rgba(240,252,250,0.85)"; px(g, x, y, len, 1);
       g.fillStyle = "rgba(240,252,250,0.35)"; px(g, x + 1, y + 1, Math.max(1, len - 3), 1);
     }
-  });
-  // sand and pebbles seen through the shallow water
-  wpat.pebble = tile((g) => {
-    g.fillStyle = "rgba(226,214,160,0.30)";
-    for (let i = 0; i < 10; i++) px(g, ri(0, 63), ri(0, 63), ri(2, 3), 2);
-    g.fillStyle = "rgba(40,100,104,0.28)";
-    for (let i = 0; i < 8; i++) px(g, ri(0, 63), ri(0, 63), 2, 2);
   });
 }
 
@@ -694,14 +648,16 @@ function drawWater(t) {
   wTile(g, wpat.deepA, X0 + ((t * 0.0015) | 0), Y0 + ((t * 0.001) | 0), 1);
   wTile(g, wpat.deepB, X0 - ((t * 0.002) | 0) + 40, Y0 + ((t * 0.0012) | 0) + 25, 0.38);
 
-  // 2) Shallow spots: only slightly lighter, soft edges, sandy bottom
-  if (shallowSm) {
+  // 2) The walkable outline: same water, just a touch lighter so you can see where to wade
+  if (foamSm && SHALLOW_TINT > 0) {
     wdx.globalCompositeOperation = "source-over";
     wdx.clearRect(0, 0, W, H);
-    wTile(wdx, wpat.shalA, X0 + ((t * 0.0015) | 0), Y0 + ((t * 0.001) | 0), 1);
-    wTile(wdx, wpat.pebble, X0, Y0, 1);
-    wMask(wdx, shallowSm, X0, Y0);
+    wdx.fillStyle = "#fff";
+    wdx.fillRect(0, 0, W, H);
+    wMask(wdx, foamSm, X0, Y0);
+    g.globalAlpha = SHALLOW_TINT;
     g.drawImage(wd, 0, 0);
+    g.globalAlpha = 1;
   }
 
   // 3) Moving waves (two thin layers drifting in different directions)
