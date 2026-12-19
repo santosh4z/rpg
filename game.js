@@ -1023,6 +1023,9 @@ function fxTerrainInit() {
   }
 }
 
+const GRASS_COVER = 80;   // % of grass tiles that get tufts
+const GRASS_MAX = 3;      // most tufts on one tile
+
 function fxTerrain(t) {
   if (!fxPatchLight) fxTerrainInit();
 
@@ -1053,7 +1056,7 @@ function fxTerrain(t) {
     for (let c = c0; c < c1; c++) {
       if (getCh(c, r) !== ".") continue;
       const h = hash(c * 31 + 7, r * 17 + 3);
-      const n = h % 3;                                   // 0, 1 or 2 tufts on this tile
+      const n = h % 100 < GRASS_COVER ? 1 + ((h >>> 5) % GRASS_MAX) : 0;   // tufts on this tile
       for (let i = 0; i < n; i++) {
         const hh = hash(c * 5 + i * 97, r * 11 + i * 59);
         const x = c * TILE + 8 + (hh % 84) - camera.x;
