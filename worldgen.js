@@ -4,7 +4,7 @@
    time you walk near it, then it is kept in memory.
    Same seed = exactly the same world every time.
 
-   Tile letters (same as map.js):  .  grass   ~  water   T  tree   #  bush
+   Tile letters (same as map.js):  .  grass   ~  water   T  tree   #  bush   R  rock
 */
 
 const WORLD_TILES = 1000;                       // world is 1000 x 1000 tiles
@@ -17,10 +17,18 @@ const WORLD_CHUNKS = Math.ceil(WORLD_TILES / CHUNK);   // 63 chunks per side
 const GEN = {
   seaLevel: 0.34,        // higher = more lakes and sea
   lakeScale: 90,         // bigger = bigger lakes / continents
-  riverScale: 150,       // bigger = longer, lazier rivers
-  riverWidth: 0.0075,    // bigger = wider rivers
-  fordScale: 26,         // size of the shallow gaps in rivers you can cross
-  fordLevel: 0.60,       // lower = more crossings
+  riverScale: 190,       // bigger = longer, lazier rivers (more space between rivers)
+  meander: 120,          // size of the big bends (domain warp wavelength)
+  meanderAmp: 110,       // how far bends swing, in tiles (bigger = curvier rivers)
+  riverHalf: 0.9,        // half width of a river in tiles (narrow parts, you can wade across)
+  riverVar: 1.6,         // extra half width in the wide parts (deep, blocks you)
+  tribHalf: 0.55,        // half width of small streams
+  tribVar: 0.7,
+  springLow: 0.42,       // rivers only exist where a slow noise is above this (higher = fewer rivers)
+  springHigh: 0.56,
+  mouthWiden: 1.7,       // rivers get wider where they reach a lake or the sea
+  rockChance: 0.42,      // rock chance inside rocky areas (about 10% of all land overall)
+  rockScale: 38,         // size of the rocky areas
   forestScale: 70,       // bigger = bigger forests
   treeBase: 0.035,       // tree chance on open grass
   treeForest: 0.32,      // extra tree chance inside forests
@@ -34,7 +42,7 @@ const GEN = {
 const World = {
   seed: 0,
   seedText: "0",
-  salt: [0, 0, 0, 0, 0, 0],
+  salt: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   chunks: new Map(),
   lastKey: -1,
   last: null,
@@ -107,25 +115,75 @@ const smoothStep = (a, b, x) => {
 
 /* ---------- terrain rules ---------- */
 
-// Is this tile water? (lakes, sea at the edge, and rivers)
-function genIsWater(x, y) {
-  const S = World.salt;
+// One river line: where a smooth noise crosses 0.5. Because we also measure how
+// steep the noise is, we know the distance to the line in real tiles, so we can
+// say "river is exactly this many tiles wide" instead of guessing.
+function riverNoise(px, py, salt, scale) {
+  return fbm((px * 0.8 - py * 0.6) / scale, (px * 0.6 + py * 0.8) / scale, salt, 3);
+}
+function riverLine(wx, wy, salt, scale, halfWidth) {
+  const g = (px, py) => riverNoise(px, py, salt, scale);
+  const n = g(wx, wy);
+  const off = Math.abs(n - 0.5);
+  if (off > 0.09) return false;                       // far from any river: skip the slow part
+  const gx = g(wx + 1, wy) - n;
+  const gy = g(wx, wy + 1) - n;
+  const slope = Math.max(0.0008, Math.hypot(gx, gy)); // noise change per tile
+  return off / slope < halfWidth;                     // distance to the river line in tiles
+}
+
+// ---- slow smooth fields (cheap to sample on a coarse grid, see lattice() below) ----
+function fieldHeight(x, y) {
   const half = WORLD_TILES / 2;
-
-  // Height: lakes where the land is low. The ocean grows toward the world edge.
-  let e = fbm(x / GEN.lakeScale, y / GEN.lakeScale, S[0], 4);
+  let e = fbm(x / GEN.lakeScale, y / GEN.lakeScale, World.salt[0], 4);
   const d = Math.max(Math.abs(x - half), Math.abs(y - half)) / half;   // 0 centre .. 1 edge
-  e -= smoothStep(GEN.edgeOcean, 1, d) * 0.6;
-  if (e < GEN.seaLevel) return true;
+  return e - smoothStep(GEN.edgeOcean, 1, d) * 0.6;                    // ocean grows toward the edge
+}
+// Bend the map a little before drawing the river line: this makes natural curves
+const fieldWarpX = (x, y) => (fbm(x / GEN.meander, y / GEN.meander, World.salt[6], 3) - 0.5) * GEN.meanderAmp;
+const fieldWarpY = (x, y) => (fbm(x / GEN.meander + 31.7, y / GEN.meander - 17.3, World.salt[7], 3) - 0.5) * GEN.meanderAmp;
+// Width changes along the river: narrow parts, wide parts
+const fieldWidth = (x, y) => smoothStep(0.30, 0.70, fbm(x / 55, y / 55, World.salt[8], 2));
+// Rivers start as thin springs and grow: a slow noise fades them in and out,
+// so there are no strange closed rings and the network is not too crowded
+const fieldSpring = (x, y) => smoothStep(GEN.springLow, GEN.springHigh, fbm(x / 230, y / 230, World.salt[11], 2));
 
-  // Rivers: thin lines where a second noise crosses 0.5.
-  // Only on land that is not too low, and with gaps (fords) you can walk across.
-  const r = Math.abs(fbm(x / GEN.riverScale, y / GEN.riverScale, S[1], 3) - 0.5);
-  if (r < GEN.riverWidth && e > GEN.seaLevel + 0.03) {
-    const ford = fbm(x / GEN.fordScale, y / GEN.fordScale, S[2], 2);
-    if (ford < GEN.fordLevel) return true;
-  }
-  return false;
+// near1 / near2 (optional): quick "is a river line anywhere close" answers from the coarse grid
+function riverHere(x, y, e, warpX, warpY, wmod, spring, near1, near2) {
+  if (spring <= 0) return false;
+  const S = World.salt;
+  const wx = x + warpX, wy = y + warpY;
+  // Wider near lakes and the sea (like a river mouth)
+  const mouth = 1 + GEN.mouthWiden * (1 - smoothStep(GEN.seaLevel + 0.02, GEN.seaLevel + 0.16, e));
+  if (near1 !== false && riverLine(wx, wy, S[1], GEN.riverScale, (GEN.riverHalf + GEN.riverVar * wmod) * mouth * spring)) return true;
+  // Small streams that branch off (different line, smaller)
+  if (near2 === false) return false;
+  return riverLine(wx + 400, wy - 250, S[9], GEN.riverScale * 0.62, (GEN.tribHalf + GEN.tribVar * wmod) * mouth * spring * spring);
+}
+
+// Is this tile water? (lakes, sea at the edge, and rivers). Exact version, used for the spawn search.
+function genIsWater(x, y) {
+  const e = fieldHeight(x, y);
+  if (e < GEN.seaLevel) return true;
+  return riverHere(x, y, e, fieldWarpX(x, y), fieldWarpY(x, y), fieldWidth(x, y), fieldSpring(x, y));
+}
+
+// Samples a field on a coarse grid (every `step` tiles). The chunk then blends
+// between these points, which is many times faster than asking the noise for every tile.
+// The grid points are the same for every chunk, so neighbour chunks always agree.
+function lattice(fn, ox, oy, n, step) {
+  const a = new Float32Array(n * n);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) a[j * n + i] = fn(ox + i * step, oy + j * step);
+  return a;
+}
+function latAt(a, n, ox, oy, step, x, y) {
+  const fx = (x - ox) / step, fy = (y - oy) / step;
+  const i = Math.floor(fx), j = Math.floor(fy);
+  const tx = fx - i, ty = fy - j;
+  const k = j * n + i;
+  const top = a[k] + (a[k + 1] - a[k]) * tx;
+  const bot = a[k + n] + (a[k + n + 1] - a[k + n]) * tx;
+  return top + (bot - top) * ty;
 }
 
 // 0..1, how much forest is at this tile
@@ -134,17 +192,53 @@ function genForest(x, y) {
   return smoothStep(0.46, 0.62, m);
 }
 
+// 0..1, how rocky the ground is here
+function genRocky(x, y) {
+  return smoothStep(0.50, 0.66, fbm(x / GEN.rockScale, y / GEN.rockScale, World.salt[10], 3));
+}
+
 // Builds one chunk as a 256 letter string
 function buildChunk(cx, cy) {
   const S = World.salt;
   const x0 = cx * CHUNK, y0 = cy * CHUNK;
+
+  // Coarse grids of the slow fields (step 4 and step 8), covering the chunk plus a border
+  const n4 = 6, o4x = x0 - 4, o4y = y0 - 4;
+  const n8 = 4, o8x = x0 - 8, o8y = y0 - 8;
+  const gH = lattice(fieldHeight, o4x, o4y, n4, 4);
+  const gF = lattice(genForest, o4x, o4y, n4, 4);
+  const gR = lattice(genRocky, o4x, o4y, n4, 4);
+  const gWX = lattice(fieldWarpX, o8x, o8y, n8, 8);
+  const gWY = lattice(fieldWarpY, o8x, o8y, n8, 8);
+  const gW = lattice(fieldWidth, o8x, o8y, n8, 8);
+  const gS = lattice(fieldSpring, o8x, o8y, n8, 8);
+  // river lines on the step 8 grid (re-using the bend we just measured)
+  const gN1 = new Float32Array(n8 * n8), gN2 = new Float32Array(n8 * n8);
+  for (let j = 0; j < n8; j++) {
+    for (let i = 0; i < n8; i++) {
+      const k = j * n8 + i, px = o8x + i * 8 + gWX[k], py = o8y + j * 8 + gWY[k];
+      gN1[k] = riverNoise(px, py, S[1], GEN.riverScale);
+      gN2[k] = riverNoise(px + 400, py - 250, S[9], GEN.riverScale * 0.62);
+    }
+  }
+  const gC = lattice((x, y) => fbm(x / 9, y / 9, S[4], 2), x0 - 2, y0 - 2, 10, 2);   // tree clumps
 
   // Water map with a 1 tile border, so shore checks work across chunk edges
   const P = CHUNK + 2;
   const water = new Uint8Array(P * P);
   for (let j = 0; j < P; j++) {
     for (let i = 0; i < P; i++) {
-      water[j * P + i] = genIsWater(x0 + i - 1, y0 + j - 1) ? 1 : 0;
+      const x = x0 + i - 1, y = y0 + j - 1;
+      const e = latAt(gH, n4, o4x, o4y, 4, x, y);
+      if (e < GEN.seaLevel) { water[j * P + i] = 1; continue; }
+      const spring = latAt(gS, n8, o8x, o8y, 8, x, y);
+      if (spring <= 0) continue;
+      const near1 = Math.abs(latAt(gN1, n8, o8x, o8y, 8, x, y) - 0.5) < 0.13;
+      const near2 = Math.abs(latAt(gN2, n8, o8x, o8y, 8, x, y) - 0.5) < 0.13;
+      if (!near1 && !near2) continue;
+      water[j * P + i] = riverHere(x, y, e,
+        latAt(gWX, n8, o8x, o8y, 8, x, y), latAt(gWY, n8, o8x, o8y, 8, x, y),
+        latAt(gW, n8, o8x, o8y, 8, x, y), spring, near1, near2) ? 1 : 0;
     }
   }
 
@@ -161,19 +255,26 @@ function buildChunk(cx, cy) {
         water[k - 1] || water[k + 1] || water[k - P] || water[k + P] ||
         water[k - P - 1] || water[k - P + 1] || water[k + P - 1] || water[k + P + 1];
 
-      const forest = genForest(x, y);
+      const forest = latAt(gF, n4, o4x, o4y, 4, x, y);
       // clumps: trees bunch together instead of being spread evenly
-      const clump = 0.45 + fbm(x / 9, y / 9, S[4], 2) * 1.1;
+      const clump = 0.45 + latAt(gC, 10, x0 - 2, y0 - 2, 2, x, y) * 1.1;
       const roll = noiseHash(x, y, S[5]);
+
+      // Rocky areas: big patches where rocks are common (less in thick forest)
+      const rocky = latAt(gR, n4, o4x, o4y, 4, x, y);
+      const rockChance = GEN.rockChance * rocky * (1 - 0.6 * forest) + 0.035;
+      const roll2 = noiseHash(x, y, S[10] ^ 0x5bd1e995);
 
       let ch = ".";
       if (nearWater) {
         if (roll < GEN.bushShore) ch = "#";
+        else if (roll2 < rockChance * 0.5) ch = "R";       // a few rocks on the shore
       } else {
         const treeChance = (GEN.treeBase + GEN.treeForest * forest) * clump;
         const bushChance = (GEN.bushBase + GEN.bushForest * forest) * clump;
         if (roll < treeChance) ch = "T";
         else if (roll < treeChance + bushChance) ch = "#";
+        else if (roll2 < rockChance) ch = "R";
       }
       out[j * CHUNK + i] = ch;
     }
@@ -225,8 +326,8 @@ function findSpawnTile() {
         if (Math.max(Math.abs(dx), Math.abs(dy)) !== rad) continue;
         const c = mid + dx, r = mid + dy;
         let ok = true;
-        for (let j = -5; j <= 5 && ok; j += 1) {
-          for (let i = -5; i <= 5; i += 1) {
+        for (let j = -8; j <= 8 && ok; j += 2) {
+          for (let i = -8; i <= 8; i += 2) {
             if (genIsWater(c + i, r + j)) { ok = false; break; }
           }
         }
