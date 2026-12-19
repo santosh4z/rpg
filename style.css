@@ -206,6 +206,8 @@ button.big:disabled { opacity: 0.4; }
   top: calc(10px + env(safe-area-inset-top, 0px));
   right: calc(14px + env(safe-area-inset-right, 0px));
   z-index: 3;
+  display: flex;
+  gap: 12px;
 }
 button.small {
   width: auto;
