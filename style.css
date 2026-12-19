@@ -153,6 +153,29 @@ body.home-open #topbar { display: none; }
 .menu button:nth-child(1) { animation: slideUp .5s .15s both; }
 .menu button:nth-child(2) { animation: slideUp .5s .3s both; }
 
+/* seed box on the home screen */
+#seedInput {
+  width: min(70vw, 300px);
+  height: 44px;
+  box-sizing: border-box;
+  font-family: inherit;
+  font-size: 18px;
+  letter-spacing: 2px;
+  text-align: center;
+  color: #ffe27a;
+  background: #10182e;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  box-shadow: inset 3px 3px 0 #05080f, 0 0 0 4px #000;
+  -webkit-user-select: text;
+  user-select: text;
+  touch-action: auto;
+  animation: slideUp .5s .45s both;
+}
+#seedInput::placeholder { color: #6f7f9a; letter-spacing: 1px; font-size: 14px; }
+#seedInput:focus { box-shadow: inset 3px 3px 0 #05080f, 0 0 0 4px #ffe27a; }
+
 /* chunky pixel button: stepped corners made with box-shadow */
 button.big {
   width: min(70vw, 300px);
