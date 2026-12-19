@@ -450,29 +450,30 @@ function drawSmooth(sm, paint) {
   ctx.imageSmoothingEnabled = false;
 }
 
-/* ---------- Lake: shallow water (walkable) and deep water (blocked) ---------- */
+/* ---------- Lake: mostly deep water, with a few shallow spots you can wade in ---------- */
 
-const WATER_SHALLOW = 2;   // how many tiles from the shore are shallow
-const WADE_MULT = 0.7;     // walking speed in shallow water (1 = normal)
-const WP = 3;              // one water "pixel" = 3 screen pixels (same chunky size as the grass tufts)
-const WTS = 64;            // size of one repeating water pattern, in water pixels
+const WATER_SHALLOW_PERCENT = 5;   // about 5% of the water is shallow (walkable), the rest is deep
+const WADE_MULT = 0.7;             // walking speed in shallow water (1 = normal)
+const WP = 3;                      // one water "pixel" = 3 screen pixels (same chunky size as the grass tufts)
+const WTS = 64;                    // size of the repeating wave patterns, in water pixels
+const WTM = 128;                   // size of the repeating colour patches, in water pixels
 
-// Depth of every water tile = distance to the nearest shore (1 = right at the shore).
-// Nothing to edit in the map: lakes get shallow edges and a deep middle by themselves.
 const WATER_COLS = MAP[0].length;
+const isWaterTile = (c, r) => { const t = TILES[getCh(c, r)]; return !!(t && t.water); };
+
+// Distance from every water tile to the nearest shore (1 = right at the shore)
 const WATER_DEPTH = (() => {
   const rows = MAP.length, d = new Uint8Array(rows * WATER_COLS);
-  const isW = (c, r) => { const t = TILES[getCh(c, r)]; return !!(t && t.water); };
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < WATER_COLS; c++) {
-      if (!isW(c, r)) continue;
-      let depth = WATER_SHALLOW + 2;
+      if (!isWaterTile(c, r)) continue;
+      let depth = 3;
       search:
-      for (let k = 1; k <= WATER_SHALLOW + 1; k++) {
+      for (let k = 1; k <= 2; k++) {
         for (let dy = -k; dy <= k; dy++) {
           for (let dx = -k; dx <= k; dx++) {
             if (Math.max(Math.abs(dx), Math.abs(dy)) !== k) continue;
-            if (!isW(c + dx, r + dy)) { depth = k; break search; }
+            if (!isWaterTile(c + dx, r + dy)) { depth = k; break search; }
           }
         }
       }
@@ -482,30 +483,83 @@ const WATER_DEPTH = (() => {
   return d;
 })();
 
+// Smooth random 0..1 (value noise): neighbouring tiles get similar numbers
+function waterNoise(x, y, seed) {
+  const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+  const v = (i, j) => (hash(i * 7 + seed * 131, j * 13 + seed * 71) % 1000) / 1000;
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  const a = v(x0, y0), b = v(x0 + 1, y0), c = v(x0, y0 + 1), d = v(x0 + 1, y0 + 1);
+  return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
+}
+
+// 0 = no water, 1 = shallow (walkable), 2 = deep (blocked)
+// Shallow spots are irregular patches along the shore, plus a few sandbar bumps next to them.
+const WATER_KIND = (() => {
+  const rows = MAP.length, kind = new Uint8Array(rows * WATER_COLS);
+  const shore = [], mid = [];
+  let total = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < WATER_COLS; c++) {
+      if (!isWaterTile(c, r)) continue;
+      const i = r * WATER_COLS + c;
+      kind[i] = 2;
+      total++;
+      const dpt = WATER_DEPTH[i];
+      if (dpt === 1) shore.push({ i, c, r, n: waterNoise(c / 3, r / 3, 1) });
+      else if (dpt === 2) mid.push({ i, c, r, n: waterNoise(c / 2.5, r / 2.5, 2) });
+    }
+  }
+  const target = Math.ceil(total * WATER_SHALLOW_PERCENT / 100);
+  let count = 0;
+  shore.sort((a, b) => a.n - b.n);
+  for (const s of shore) { if (count >= target * 0.8) break; kind[s.i] = 1; count++; }
+  mid.sort((a, b) => a.n - b.n);
+  for (const m of mid) {
+    if (count >= target) break;
+    let near = false;
+    for (let dy = -1; dy <= 1 && !near; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const cc = m.c + dx, rr = m.r + dy;
+        if (cc >= 0 && rr >= 0 && cc < WATER_COLS && rr < rows && kind[rr * WATER_COLS + cc] === 1) { near = true; break; }
+      }
+    }
+    if (near) { kind[m.i] = 1; count++; }
+  }
+  return kind;
+})();
+
 function waterDepth(c, r) {
   if (c < 0 || r < 0 || c >= WATER_COLS || r >= MAP.length) return 0;
   return WATER_DEPTH[r * WATER_COLS + c];
 }
-const isDeepWater = (c, r) => waterDepth(c, r) > WATER_SHALLOW;
+function waterKind(c, r) {
+  if (c < 0 || r < 0 || c >= WATER_COLS || r >= MAP.length) return 0;
+  return WATER_KIND[r * WATER_COLS + c];
+}
+const isDeepWater = (c, r) => waterKind(c, r) === 2;
 
 // True while the player's feet are in shallow water
 function feetInWater() {
-  return waterDepth(Math.floor(player.x / TILE), Math.floor((player.y + player.r) / TILE)) > 0;
+  return waterKind(Math.floor(player.x / TILE), Math.floor((player.y + player.r) / TILE)) > 0;
 }
 
-// Soft shapes: whole lake, deep middle, and a band along the shore (for foam)
+// Soft shapes: whole lake, the shallow patches, and a band along the shore (for foam)
 const NO_EDGE = { dark: [0, 0, 0], darkStrength: 0, foamStrength: 0 };
 const waterSm = buildSmooth((t) => t.water, 16, 0.35, 12, {
   dark: [44, 62, 36],      // wet, darker ground just outside the water
   darkStrength: 0.30,      // 0 = none, higher = darker
   foamStrength: 0,
 });
-const deepSm = buildSmooth((t, c, r) => isDeepWater(c, r), 16, 0.9, 2.4, NO_EDGE);
-const foamSm = buildSmooth((t, c, r) => waterDepth(c, r) === 1, 16, 0.45, 2.6, NO_EDGE);
+const shallowSm = buildSmooth((t, c, r) => waterKind(c, r) === 1, 16, 0.8, 1.8, NO_EDGE);
+const foamSm = buildSmooth((t, c, r) => waterDepth(c, r) === 1, 16, 0.4, 2.6, NO_EDGE);
 
-// ---- pixel patterns, drawn in code once (no picture needed) ----
+// ---- water pictures, drawn in code once (no image files needed) ----
 let wl = null, wlx = null, wd = null, wdx = null;   // two small working layers
 const wpat = {};
+
+// Colours: deep and shallow are close, so they blend like real water
+const DEEP_COLORS = ["#1f6f8f", "#23799a", "#2884a3", "#2e8fac", "#369ab4"];
+const SHALLOW_COLORS = ["#348fa8", "#3d9bad", "#48a7b2", "#55b2b4", "#64bdb6"];
 
 function waterInit() {
   const mkC = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
@@ -521,74 +575,91 @@ function waterInit() {
     x = ((x % WTS) + WTS) % WTS; y = ((y % WTS) + WTS) % WTS;
     for (const ox of [0, -WTS]) for (const oy of [0, -WTS]) g.fillRect(x + ox, y + oy, w, h);
   };
-  // a short wave line with a little step in the middle
-  const dash = (g, x, y, len) => {
-    const a = Math.ceil(len * 0.55);
-    px(g, x, y, a, 1);
-    px(g, x + a, y + (rnd() < 0.5 ? -1 : 1), len - a, 1);
+  // a long thin wave line that rises and falls a little
+  const crest = (g, x, y, len) => {
+    const ph = rnd() * 6.28, fr = 0.35 + rnd() * 0.25;
+    for (let i = 0; i < len; i++) px(g, x + i, y + Math.round(Math.sin(i * fr + ph) * 0.9), 1, 1);
   };
 
-  wpat.waveA = tile((g) => {
-    g.fillStyle = "rgba(18,92,132,0.5)";
-    for (let i = 0; i < 26; i++) dash(g, ri(0, 63), ri(0, 63), ri(5, 11));
-    g.fillStyle = "rgba(228,253,247,0.85)";
-    for (let i = 0; i < 24; i++) dash(g, ri(0, 63), ri(0, 63), ri(3, 8));
-  });
-  wpat.waveB = tile((g) => {
-    g.fillStyle = "rgba(18,92,132,0.4)";
-    for (let i = 0; i < 12; i++) dash(g, ri(0, 63), ri(0, 63), ri(5, 10));
-    g.fillStyle = "rgba(228,253,247,0.7)";
-    for (let i = 0; i < 14; i++) dash(g, ri(0, 63), ri(0, 63), ri(3, 7));
-  });
-  // light that wobbles on the bottom of the shallow water
-  wpat.caustic = tile((g) => {
-    const im = g.createImageData(WTS, WTS);
-    for (let y = 0; y < WTS; y++) {
-      for (let x = 0; x < WTS; x++) {
-        const u = x / WTS * 2 * Math.PI, v = y / WTS * 2 * Math.PI;
-        const k = Math.abs(Math.sin(2 * u + 1.6 * Math.sin(v)) + Math.sin(2 * v + 1.6 * Math.sin(u + 1)));
-        if (k < 0.22) {
-          const i = (y * WTS + x) * 4;
-          im.data[i] = 215; im.data[i + 1] = 255; im.data[i + 2] = 245; im.data[i + 3] = k < 0.1 ? 200 : 110;
-        }
+  // Big soft colour patches in a few flat shades: this is the "body" of the water
+  const hexRgb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  const mottle = (palette, G1x, G1y, G2x, G2y) => {
+    const S = WTM, c = mkC(S, S), g = c.getContext("2d"), im = g.createImageData(S, S);
+    const grid = (Gx, Gy) => { const a = new Float32Array(Gx * Gy); for (let i = 0; i < a.length; i++) a[i] = rnd(); return a; };
+    const g1 = grid(G1x, G1y), g2 = grid(G2x, G2y);
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const sample = (a, Gx, Gy, x, y) => {
+      const fx = x / S * Gx, fy = y / S * Gy, x0 = Math.floor(fx), y0 = Math.floor(fy);
+      let tx = fx - x0, ty = fy - y0;
+      tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty);
+      const w = (i, j) => a[(((j % Gy) + Gy) % Gy) * Gx + (((i % Gx) + Gx) % Gx)];
+      return lerp(lerp(w(x0, y0), w(x0 + 1, y0), tx), lerp(w(x0, y0 + 1), w(x0 + 1, y0 + 1), tx), ty);
+    };
+    const cols = palette.map(hexRgb), n = cols.length;
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        let v = 0.62 * sample(g1, G1x, G1y, x, y) + 0.38 * sample(g2, G2x, G2y, x, y);
+        v = Math.max(0, Math.min(0.999, (v - 0.22) / 0.56));
+        const col = cols[Math.floor(v * n)], i = (y * S + x) * 4;
+        im.data[i] = col[0]; im.data[i + 1] = col[1]; im.data[i + 2] = col[2]; im.data[i + 3] = 255;
       }
     }
     g.putImageData(im, 0, 0);
+    return c;
+  };
+  wpat.deepA = mottle(DEEP_COLORS, 2, 4, 4, 9);       // patches are wider than tall, like water
+  wpat.deepB = mottle(DEEP_COLORS, 2, 5, 4, 8);
+  wpat.shalA = mottle(SHALLOW_COLORS, 2, 4, 4, 9);
+
+  // Sparse wave lines (light crests and dark troughs), two layers that drift apart
+  wpat.waveA = tile((g) => {
+    g.fillStyle = "rgba(8,60,92,0.30)";
+    for (let i = 0; i < 7; i++) crest(g, ri(0, 63), ri(0, 63), ri(8, 18));
+    g.fillStyle = "rgba(205,238,240,0.50)";
+    for (let i = 0; i < 9; i++) crest(g, ri(0, 63), ri(0, 63), ri(10, 22));
   });
-  // three frames of twinkling glints
+  wpat.waveB = tile((g) => {
+    g.fillStyle = "rgba(8,60,92,0.25)";
+    for (let i = 0; i < 5; i++) crest(g, ri(0, 63), ri(0, 63), ri(8, 16));
+    g.fillStyle = "rgba(205,238,240,0.42)";
+    for (let i = 0; i < 6; i++) crest(g, ri(0, 63), ri(0, 63), ri(8, 18));
+  });
+  // a few twinkling glints (three frames)
   wpat.sparkle = [0, 1, 2].map(() => tile((g) => {
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 7; i++) {
       const x = ri(0, 63), y = ri(0, 63);
       g.fillStyle = "#fff";
       px(g, x, y, 1, 1);
-      if (rnd() < 0.35) {
-        g.fillStyle = "rgba(255,255,255,0.55)";
-        px(g, x - 1, y, 1, 1); px(g, x + 1, y, 1, 1); px(g, x, y - 1, 1, 1); px(g, x, y + 1, 1, 1);
+      if (rnd() < 0.4) {
+        g.fillStyle = "rgba(255,255,255,0.5)";
+        px(g, x - 1, y, 1, 1); px(g, x + 1, y, 1, 1);
       }
     }
   }));
+  // broken, uneven foam
   wpat.foam = tile((g) => {
-    for (let i = 0; i < 26; i++) {
-      const x = ri(0, 63), y = ri(0, 63), len = ri(4, 10);
-      g.fillStyle = "rgba(255,255,255,0.9)"; px(g, x, y, len, 1);
-      g.fillStyle = "rgba(255,255,255,0.45)"; px(g, x + 1, y + 1, len - 2, 1);
+    for (let i = 0; i < 14; i++) {
+      const x = ri(0, 63), y = ri(0, 63), len = ri(3, 9);
+      g.fillStyle = "rgba(240,252,250,0.85)"; px(g, x, y, len, 1);
+      g.fillStyle = "rgba(240,252,250,0.35)"; px(g, x + 1, y + 1, Math.max(1, len - 3), 1);
     }
   });
-  // pebbles and sand on the bottom of the shallow water
+  // sand and pebbles seen through the shallow water
   wpat.pebble = tile((g) => {
-    g.fillStyle = "rgba(222,212,160,0.5)";
-    for (let i = 0; i < 16; i++) px(g, ri(0, 63), ri(0, 63), ri(2, 3), 2);
-    g.fillStyle = "rgba(52,118,112,0.45)";
-    for (let i = 0; i < 12; i++) px(g, ri(0, 63), ri(0, 63), 2, 2);
+    g.fillStyle = "rgba(226,214,160,0.30)";
+    for (let i = 0; i < 10; i++) px(g, ri(0, 63), ri(0, 63), ri(2, 3), 2);
+    g.fillStyle = "rgba(40,100,104,0.28)";
+    for (let i = 0; i < 8; i++) px(g, ri(0, 63), ri(0, 63), 2, 2);
   });
 }
 
 // Fills the layer with a repeating pattern that is fixed to the world (plus a drift)
 function wTile(g, img, ox, oy, alpha) {
+  const S = img.width;
   g.globalAlpha = alpha;
-  const sx = -(((ox % WTS) + WTS) % WTS), sy = -(((oy % WTS) + WTS) % WTS);
-  for (let y = sy; y < wl.height; y += WTS) {
-    for (let x = sx; x < wl.width; x += WTS) g.drawImage(img, x, y);
+  const sx = -(((ox % S) + S) % S), sy = -(((oy % S) + S) % S);
+  for (let y = sy; y < wl.height; y += S) {
+    for (let x = sx; x < wl.width; x += S) g.drawImage(img, x, y);
   }
   g.globalAlpha = 1;
 }
@@ -619,27 +690,23 @@ function drawWater(t) {
   g.globalCompositeOperation = "source-over";
   g.imageSmoothingEnabled = false;
 
-  // 1) Shallow water: light turquoise, sandy bottom, wobbling light
-  g.fillStyle = "#72d3c6";
-  g.fillRect(0, 0, W, H);
-  wTile(g, wpat.pebble, X0, Y0, 1);
-  wTile(g, wpat.caustic, X0 + ((t * 0.004) | 0), Y0 + ((t * 0.003) | 0), 0.30);
-  wTile(g, wpat.caustic, X0 - ((t * 0.003) | 0) + 21, Y0 - ((t * 0.002) | 0) + 13, 0.20);
+  // 1) Deep water everywhere: flat shades of blue that slowly shift
+  wTile(g, wpat.deepA, X0 + ((t * 0.0015) | 0), Y0 + ((t * 0.001) | 0), 1);
+  wTile(g, wpat.deepB, X0 - ((t * 0.002) | 0) + 40, Y0 + ((t * 0.0012) | 0) + 25, 0.38);
 
-  // 2) Deep water: darker blue, fades in smoothly from the shallow part
-  if (deepSm) {
+  // 2) Shallow spots: only slightly lighter, soft edges, sandy bottom
+  if (shallowSm) {
     wdx.globalCompositeOperation = "source-over";
     wdx.clearRect(0, 0, W, H);
-    wdx.fillStyle = "#1b6598";
-    wdx.fillRect(0, 0, W, H);
-    wTile(wdx, wpat.waveB, X0 + 17 - ((t * 0.003) | 0), Y0 + 9, 0.35);
-    wMask(wdx, deepSm, X0, Y0);
+    wTile(wdx, wpat.shalA, X0 + ((t * 0.0015) | 0), Y0 + ((t * 0.001) | 0), 1);
+    wTile(wdx, wpat.pebble, X0, Y0, 1);
+    wMask(wdx, shallowSm, X0, Y0);
     g.drawImage(wd, 0, 0);
   }
 
-  // 3) Moving waves (two layers drifting in different directions)
-  wTile(g, wpat.waveA, X0 + ((t * 0.006) | 0), Y0 + ((t * 0.0015) | 0), 1);
-  wTile(g, wpat.waveB, X0 - ((t * 0.004) | 0), Y0 + ((t * 0.002) | 0), 0.8);
+  // 3) Moving waves (two thin layers drifting in different directions)
+  wTile(g, wpat.waveA, X0 + ((t * 0.005) | 0), Y0 + ((t * 0.0012) | 0), 1);
+  wTile(g, wpat.waveB, X0 - ((t * 0.0035) | 0), Y0 + ((t * 0.0018) | 0), 0.55 + 0.3 * Math.sin(t / 1500));
 
   // 4) Foam along the shore that washes in and out
   if (foamSm) {
@@ -647,13 +714,13 @@ function drawWater(t) {
     wdx.clearRect(0, 0, W, H);
     wTile(wdx, wpat.foam, X0 + Math.round(Math.sin(t / 1100) * 4), Y0 + ((t * 0.002) | 0), 1);
     wMask(wdx, foamSm, X0, Y0);
-    g.globalAlpha = 0.45 + 0.35 * Math.sin(t / 800);
+    g.globalAlpha = 0.35 + 0.3 * Math.sin(t / 800);
     g.drawImage(wd, 0, 0);
     g.globalAlpha = 1;
   }
 
-  // 5) Twinkling glints
-  wTile(g, wpat.sparkle[Math.floor(t / 260) % 3], X0 + ((t * 0.002) | 0), Y0, 0.9);
+  // 5) A few twinkling glints
+  wTile(g, wpat.sparkle[Math.floor(t / 300) % 3], X0 + ((t * 0.0015) | 0), Y0, 0.9);
 
   // 6) Cut to the lake shape and draw it chunky (nearest-neighbour), then the soft wet-ground edge
   wMask(g, waterSm, X0, Y0);
