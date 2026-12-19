@@ -210,7 +210,7 @@ function objectBaseY(row, col) {
 
 // Trees sit in one of the 4 corners of their tile (random but fixed per tile).
 // Rocks sit anywhere inside their tile (random but fixed per tile).
-const TREE_OFF_X = 24, TREE_OFF_Y = 16;
+const TREE_OFF_X = 20, TREE_OFF_Y = 16;
 const ROCK_OFF_X = 36, ROCK_OFF_Y = 26;     // how far a rock can move from the tile centre
 function treeOffset(col, row) {
   if (col === undefined) return { x: 0, y: 0 };
