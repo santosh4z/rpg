@@ -25,6 +25,7 @@ const STEP_DIST = 36;   // distance per animation frame (smaller = faster legs)
 const WALK = [0, 1, 2, 1];                       // column order of a walk cycle
 const DIR_ROW = { down: 0, left: 1, right: 2, up: 3 };  // row of each direction
 const IDLE_FRAME = 1;   // middle column = standing
+const RUN_STRIDE = 95;  // distance per running pose (bigger = slower legs while running)
 
 const sprite = new Image();
 sprite.ready = false;
@@ -52,19 +53,44 @@ function drawPlayer() {
   const scale = SPRITE_H / fh;
   const dw = fw * scale;
 
-  const col = player.moving
-    ? WALK[Math.floor(player.dist / STEP_DIST) % WALK.length]
-    : IDLE_FRAME;
   const row = DIR_ROW[player.dir];
+  const running = player.moving && keys.run;
+
+  let col, bob = 0, lean = 0, sx = 1, sy = 1;
+  if (running) {
+    // Running: only the two wide stride poses, each one a hop (pushes off, flies, lands),
+    // with a forward lean and a stretch in the air. Speed is not changed, only the look.
+    const ph = player.dist / RUN_STRIDE;
+    const step = Math.floor(ph), fr = ph - step;
+    const hop = Math.sin(fr * Math.PI);              // 0 on the ground, 1 at the top of the hop
+    col = step % 2 === 0 ? 0 : 2;
+    bob = -hop * 13;
+    sy = 0.96 + 0.08 * hop;                          // squash when landing, stretch in the air
+    sx = 1.03 - 0.05 * hop;
+    if (player.dir === "right") lean = 0.2;          // lean into the run
+    else if (player.dir === "left") lean = -0.2;
+    else lean = (step % 2 === 0 ? -1 : 1) * 0.05;    // up / down: small sway side to side
+  } else {
+    col = player.moving ? WALK[Math.floor(player.dist / STEP_DIST) % WALK.length] : IDLE_FRAME;
+    // Small up-down bounce while walking
+    bob = player.moving ? -Math.abs(Math.sin(player.dist / STEP_DIST * Math.PI)) * 3 : 0;
+  }
 
   // Feet sit at the bottom of the collision box
   const dx = Math.round(px - dw / 2);
-  // Small up-down bounce while walking
-  const bob = player.moving ? -Math.abs(Math.sin(player.dist / STEP_DIST * Math.PI)) * (keys.run ? 4 : 3) : 0;
   const dy = Math.round(py + player.r - SPRITE_H + bob);
 
   ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(sprite, col * fw, row * fh, fw, fh, dx, dy, Math.round(dw), SPRITE_H);
+  if (running) {
+    ctx.save();
+    ctx.translate(Math.round(px), Math.round(py + player.r));   // pivot at the feet
+    ctx.rotate(lean);
+    ctx.scale(sx, sy);
+    ctx.drawImage(sprite, col * fw, row * fh, fw, fh, -Math.round(dw) / 2, -SPRITE_H + bob, Math.round(dw), SPRITE_H);
+    ctx.restore();
+  } else {
+    ctx.drawImage(sprite, col * fw, row * fh, fw, fh, dx, dy, Math.round(dw), SPRITE_H);
+  }
   ctx.imageSmoothingEnabled = false;
   if (feetInWater()) drawWaterline(col * fw, row * fh, fw, fh, dx, dy, dw);
 }
@@ -305,10 +331,19 @@ let craft = new Array(4).fill(null);            // the 2 x 2 crafting grid
 let held = null;                                // the stack you are carrying with your finger
 let invOpen = false;
 let selSlot = 0;                                // selected hotbar slot (0 to 9)
+let invView = "bag";                            // "bag" or "recipes" (the two tabs)
+let recipePage = 0;
+const RPP = 4;                                  // recipes shown per page
 
 function isItemKind(k) { return !!(PICK_KINDS[k] || CRAFTED[k]); }
 function itemLabel(k) { return (PICK_KINDS[k] && PICK_KINDS[k].label) || (CRAFTED[k] && CRAFTED[k].label) || k; }
 function selectedItem() { return slots[selSlot]; }   // use this later for tools / placing things
+
+function countInBag(kind) {
+  let n = 0;
+  for (let i = 0; i < SLOT_COUNT; i++) if (slots[i] && slots[i].kind === kind) n += slots[i].count;
+  return n;
+}
 
 // Adds n items. Returns how many did NOT fit (0 = everything fit).
 function addItem(kind, n) {
@@ -377,7 +412,7 @@ function takeCraftResult() {
 function toggleInventory() {
   if (state !== "play") return;
   if (invOpen) closeInventory();
-  else { invOpen = true; stopMoving(); }
+  else { invOpen = true; invView = "bag"; recipePage = 0; stopMoving(); }
 }
 
 function closeInventory() {
@@ -413,13 +448,23 @@ function invLayout() {
 
 function invRects() {
   const L = invLayout(), out = [];
-  const R = (type, i, x, y, w) => out.push({ type, i, x, y, w: w || SLOT, h: w || SLOT });
+  const R = (type, i, x, y, w, h) => out.push({ type, i, x, y, w: w || SLOT, h: h || w || SLOT });
+  R("close", 0, L.px + L.pw - L.PAD - 42, L.py + 14, 42);
+  R("tab", 0, L.gx + 196, L.py + 14, 92, 42);          // BAG tab
+  R("tab", 1, L.gx + 196 + 100, L.py + 14, 150, 42);   // RECIPES tab
+  if (invView === "recipes") {
+    if (RECIPES.length > RPP) {
+      const by = L.py + L.ph - L.PAD - 38;
+      R("page", -1, L.px + L.pw - L.PAD - 190, by, 60, 38);
+      R("page", 1, L.px + L.pw - L.PAD - 60, by, 60, 38);
+    }
+    return out;
+  }
   for (let c = 0; c < SLOTS; c++) R("slot", c, L.gx + c * L.STEP, L.hy);                       // hotbar row
   for (let r = 0; r < 3; r++) for (let c = 0; c < SLOTS; c++)
     R("slot", SLOTS + r * SLOTS + c, L.gx + c * L.STEP, L.my + r * L.STEP);                  // bag rows
   for (let k = 0; k < 4; k++) R("craft", k, L.cx + (k % 2) * L.STEP, L.cy + (k >> 1) * L.STEP);
   R("out", 0, L.cx + 2 * L.STEP + 56, L.cy + (L.craftH - SLOT) / 2);
-  R("close", 0, L.px + L.pw - L.PAD - 42, L.py + 14, 42);
   return out;
 }
 
@@ -456,6 +501,11 @@ function invTap(x, y) {
   for (const r of invRects()) {
     if (x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h) continue;
     if (r.type === "close") closeInventory();
+    else if (r.type === "tab") invView = r.i === 0 ? "bag" : "recipes";
+    else if (r.type === "page") {
+      const pages = Math.ceil(RECIPES.length / RPP);
+      recipePage = Math.max(0, Math.min(pages - 1, recipePage + r.i));
+    }
     else if (r.type === "out") takeCraftResult();
     else if (r.type === "craft") clickCraft(r.i);
     else clickSlot(slots, r.i);
@@ -526,15 +576,69 @@ function drawStack(s, x, y) {
 }
 
 function drawSlotBox(x, y, stack, selected) {
+  // selected can be true (yellow) or a colour string
+  const edge = typeof selected === "string" ? selected : selected ? "#ffe27a" : null;
   ctx.fillStyle = "rgba(0,0,0,0.6)";
   ctx.fillRect(x, y, SLOT, SLOT);
-  ctx.strokeStyle = selected ? "#ffe27a" : "#000";
+  ctx.strokeStyle = edge || "#000";
   ctx.lineWidth = 4;
   ctx.strokeRect(x, y, SLOT, SLOT);
-  ctx.strokeStyle = selected ? "rgba(255,226,122,0.6)" : "rgba(255,255,255,0.35)";
+  ctx.strokeStyle = edge ? edge : "rgba(255,255,255,0.35)";
+  ctx.globalAlpha = edge ? 0.6 : 1;
   ctx.lineWidth = 2;
   ctx.strokeRect(x + 4, y + 4, SLOT - 8, SLOT - 8);
+  ctx.globalAlpha = 1;
   drawStack(stack, x, y);
+}
+
+function drawRecipes(L) {
+  const top = L.cy - 8, RH = 98;
+  const first = recipePage * RPP;
+  RECIPES.slice(first, first + RPP).forEach((r, idx) => {
+    const ry = top + idx * RH, by = ry + 14;
+    if (idx > 0) { ctx.fillStyle = "rgba(255,255,255,0.12)"; ctx.fillRect(L.gx, ry - 1, L.pw - L.PAD * 2, 2); }
+    const need = {};
+    r.in.forEach((k) => { need[k] = (need[k] || 0) + 1; });
+    r.in.forEach((k, j) => {
+      const x = L.gx + j * 92;
+      drawSlotBox(x, by, { kind: k, count: 1 }, countInBag(k) >= need[k] ? "#5fd35f" : "#e05050");
+      ctx.font = "bold 14px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#cfd8e8";
+      ctx.fillText(itemLabel(k), x + SLOT / 2, by + SLOT + 15);
+      if (j > 0) {
+        ctx.font = "bold 32px 'Courier New', monospace";
+        ctx.fillStyle = "#fff";
+        ctx.fillText("+", x - 15, by + SLOT / 2 + 11);
+      }
+    });
+    const n = r.in.length, rx = L.gx + n * 92 + 30;
+    ctx.font = "bold 34px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#cfd8e8";
+    ctx.fillText("▶", L.gx + n * 92 + 2, by + SLOT / 2 + 12);
+    drawSlotBox(rx, by, { kind: r.out, count: r.n }, "#ffe27a");
+    ctx.textAlign = "start";
+    ctx.font = "bold 26px 'Courier New', monospace";
+    ctx.fillStyle = "#fff";
+    ctx.fillText(itemLabel(r.out), rx + SLOT + 16, by + SLOT / 2 + (r.n > 1 ? -2 : 9));
+    if (r.n > 1) {
+      ctx.font = "18px 'Courier New', monospace";
+      ctx.fillStyle = "#9fb0c8";
+      ctx.fillText("makes " + r.n, rx + SLOT + 16, by + SLOT / 2 + 22);
+    }
+  });
+  ctx.font = "15px 'Courier New', monospace";
+  ctx.fillStyle = "#9fb0c8";
+  ctx.fillText("GREEN = you have it    RED = missing", L.gx, L.py + L.ph - L.PAD - 10);
+  const pages = Math.ceil(RECIPES.length / RPP);
+  if (pages > 1) {
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 18px 'Courier New', monospace";
+    ctx.fillText((recipePage + 1) + "/" + pages, L.px + L.pw - L.PAD - 125, L.py + L.ph - L.PAD - 13);
+    ctx.textAlign = "start";
+  }
 }
 
 function drawInventory() {
@@ -556,54 +660,57 @@ function drawInventory() {
   ctx.fillStyle = "#ffe27a";
   ctx.fillText("BACKPACK", L.gx, L.py + L.PAD + 30);
 
-  // recipe hints (left of the crafting grid)
-  RECIPES.forEach((r, k) => {
-    const names = {};
-    r.in.forEach((i) => { names[i] = (names[i] || 0) + 1; });
-    const ing = Object.keys(names).map((i) => (names[i] > 1 ? names[i] + " " : "") + itemLabel(i)).join(" + ");
-    const y = L.cy + 16 + k * 33;
-    ctx.font = "bold 15px 'Courier New', monospace";
-    ctx.fillStyle = "#fff";
-    ctx.fillText((r.n > 1 ? r.n + " " : "") + itemLabel(r.out), L.gx, y);
-    ctx.font = "13px 'Courier New', monospace";
+  if (invView === "bag") {
+    // short hint where the recipe list used to be
+    ctx.font = "bold 20px 'Courier New', monospace";
     ctx.fillStyle = "#9fb0c8";
-    ctx.fillText(ing, L.gx, y + 15);
-  });
+    ctx.fillText("Tap RECIPES", L.gx, L.cy + 40);
+    ctx.fillText("to see what", L.gx, L.cy + 66);
+    ctx.fillText("you can make", L.gx, L.cy + 92);
+    ctx.font = "bold 14px 'Courier New', monospace";
+    ctx.fillText("CRAFTING 2x2", L.cx, L.cy - 6);
+    // thin line between the bag rows and the hotbar row
+    ctx.fillStyle = "rgba(255,255,255,0.2)";
+    ctx.fillRect(L.gx, L.hy - 9, L.pw - L.PAD * 2, 2);
+  } else {
+    drawRecipes(L);
+  }
 
-  ctx.font = "bold 14px 'Courier New', monospace";
-  ctx.fillStyle = "#9fb0c8";
-  ctx.fillText("CRAFTING 2x2", L.cx, L.cy - 6);
-
-  // all slots, crafting cells, result
+  // slots, crafting cells, result, tabs, buttons
   const res = craftResult();
   for (const r of invRects()) {
     if (r.type === "slot") drawSlotBox(r.x, r.y, slots[r.i], r.i === selSlot);
     else if (r.type === "craft") drawSlotBox(r.x, r.y, craft[r.i], false);
     else if (r.type === "out") {
-      const o = r.x - 44;
       ctx.fillStyle = "#cfd8e8";
       ctx.font = "bold 34px 'Courier New', monospace";
       ctx.textAlign = "center";
-      ctx.fillText("▶", o + 10, r.y + SLOT / 2 + 12);
+      ctx.fillText("▶", r.x - 34, r.y + SLOT / 2 + 12);
       ctx.textAlign = "start";
       drawSlotBox(r.x, r.y, res ? { kind: res.out, count: res.n } : null, !!res);
-    } else if (r.type === "close") {
-      ctx.fillStyle = "rgba(160,40,40,0.9)";
+    } else {
+      let label = "X", fill = "rgba(160,40,40,0.9)", size = 28;
+      if (r.type === "tab") {
+        const on = (r.i === 0) === (invView === "bag");
+        label = r.i === 0 ? "BAG" : "RECIPES";
+        fill = on ? "#2f6b34" : "rgba(60,64,80,0.95)";
+        size = 20;
+      } else if (r.type === "page") {
+        label = r.i < 0 ? "◀" : "▶";
+        fill = "rgba(60,64,80,0.95)";
+      }
+      ctx.fillStyle = fill;
       ctx.fillRect(r.x, r.y, r.w, r.h);
       ctx.strokeStyle = "#000";
       ctx.lineWidth = 4;
       ctx.strokeRect(r.x, r.y, r.w, r.h);
       ctx.fillStyle = "#fff";
-      ctx.font = "bold 28px 'Courier New', monospace";
+      ctx.font = "bold " + size + "px 'Courier New', monospace";
       ctx.textAlign = "center";
-      ctx.fillText("X", r.x + r.w / 2, r.y + r.h / 2 + 10);
+      ctx.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + size * 0.35);
       ctx.textAlign = "start";
     }
   }
-
-  // thin line between the bag rows and the hotbar row
-  ctx.fillStyle = "rgba(255,255,255,0.2)";
-  ctx.fillRect(L.gx, L.hy - 9, L.pw - L.PAD * 2, 2);
 
   // the stack you are carrying
   if (held) {
