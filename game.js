@@ -7,10 +7,10 @@ ctx.imageSmoothingEnabled = false; // keeps pixel art sharp
 const VW = 1200, VH = 900;
 const world = { w: WORLD_TILES * TILE, h: WORLD_TILES * TILE };   // 1000 x 1000 tiles (worldgen.js)
 
-const RUN_MULT = 1.4;   // speed while B is held (1.4 = 40% faster)
+const RUN_MULT = 1.5;   // speed while B is held (1.5 = 50% faster)
 
 const player = {
-  x: 2.5 * TILE, y: 1.5 * TILE, r: 34, speed: 8,
+  x: 2.5 * TILE, y: 1.5 * TILE, r: 34, speed: 10,
   dir: "down",    // which way the character faces
   dist: 0,        // distance walked since the last stop (drives the animation)
   moving: false,
@@ -78,6 +78,9 @@ const keyMap = {
 
 window.addEventListener("keydown", (e) => {
   if (e.target && e.target.tagName === "INPUT") return;   // typing the seed
+  if (e.key === "e" || e.key === "i") { toggleInventory(); e.preventDefault(); return; }
+  if (e.key === "Escape" && invOpen) { closeInventory(); return; }
+  if (state === "play" && /^[0-9]$/.test(e.key)) { selectSlot(e.key === "0" ? 9 : +e.key - 1); return; }
   if (keyMap[e.key]) { keys[keyMap[e.key]] = true; e.preventDefault(); }
   if (e.key === "x" || e.key === "Shift") keys.run = true;                 // B
   if ((e.key === "z" || e.key === "Enter" || e.key === " ") && !e.repeat) { // A
@@ -179,7 +182,6 @@ Object.values(PICK_KINDS).forEach((k) => {
 });
 
 const EMPTY_INV = { stick: 0, rock: 0, fiber: 0, berry: 0 };
-let inv = { ...EMPTY_INV };
 let dayCount = 1;
 let taken = new Set();      // "col,row" of items already picked up
 
@@ -264,48 +266,362 @@ function tryPickup() {
     showToast("Stand still to pick up");
     return true;
   }
+  if (addItem(best.kind, 1) > 0) {
+    showToast("Inventory full");
+    return true;
+  }
   taken.add(best.key);
-  inv[best.kind]++;
   showToast("+1 " + PICK_KINDS[best.kind].label);
   return true;
 }
 
-// Inventory bar: 10 slots, bottom middle
+/* ================= INVENTORY (4 x 10 bag, 2 x 2 crafting) ================= */
+
+// Bottom bar = the first row of the bag (hotbar). Open the bag with the BAG button (or E / I).
 const SLOTS = 10, SLOT = 62, SLOT_GAP = 6;
+const BAG_ROWS = 4;                        // 4 rows x 10 = 40 slots (row 1 = hotbar)
+const SLOT_COUNT = SLOTS * BAG_ROWS;
+const STACK_MAX = 50;                      // one slot holds at most 50 of the same item
 
-function drawHud() {
-  const total = SLOTS * SLOT + (SLOTS - 1) * SLOT_GAP;
-  const x0 = (VW - total) / 2, y0 = VH - SLOT - 18;
-  const items = [];
-  Object.keys(inv).forEach((k) => { if (inv[k] > 0) items.push(k); });
+// Items made by crafting (drawn with an emoji, because they have no picture file)
+const CRAFTED = {
+  rope:  { label: "Rope",      icon: "🧵" },
+  torch: { label: "Torch",     icon: "🔥" },
+  axe:   { label: "Stone Axe", icon: "🪓" },
+  jam:   { label: "Berry Jam", icon: "🍯" },
+};
 
-  for (let i = 0; i < SLOTS; i++) {
-    const x = x0 + i * (SLOT + SLOT_GAP);
-    ctx.fillStyle = "rgba(0,0,0,0.6)";
-    ctx.fillRect(x, y0, SLOT, SLOT);
-    ctx.strokeStyle = "#000";
-    ctx.lineWidth = 4;
-    ctx.strokeRect(x, y0, SLOT, SLOT);
-    ctx.strokeStyle = "rgba(255,255,255,0.35)";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x + 4, y0 + 4, SLOT - 8, SLOT - 8);
+// Crafting recipes. Put the ingredients in any spot of the 2 x 2 grid.
+// Add your own lines here:  { out: "item", n: how many you get, in: ["a", "b"] }
+const RECIPES = [
+  { out: "rope",  n: 1, in: ["fiber", "fiber"] },
+  { out: "torch", n: 2, in: ["stick", "fiber"] },
+  { out: "axe",   n: 1, in: ["stick", "rock", "fiber"] },
+  { out: "jam",   n: 1, in: ["berry", "berry"] },
+];
 
-    const kind = items[i];
-    if (!kind) continue;
-    const k = PICK_KINDS[kind];
-    if (k.ready) {
-      const s = Math.min((SLOT - 18) / k.fw, (SLOT - 18) / k.fh);
-      const dw = k.fw * s, dh = k.fh * s;
-      ctx.drawImage(k.image, 0, 0, k.fw, k.fh,
-        Math.round(x + (SLOT - dw) / 2), Math.round(y0 + (SLOT - dh) / 2), Math.round(dw), Math.round(dh));
+let slots = new Array(SLOT_COUNT).fill(null);   // each slot: null or { kind, count }
+let craft = new Array(4).fill(null);            // the 2 x 2 crafting grid
+let held = null;                                // the stack you are carrying with your finger
+let invOpen = false;
+let selSlot = 0;                                // selected hotbar slot (0 to 9)
+
+function isItemKind(k) { return !!(PICK_KINDS[k] || CRAFTED[k]); }
+function itemLabel(k) { return (PICK_KINDS[k] && PICK_KINDS[k].label) || (CRAFTED[k] && CRAFTED[k].label) || k; }
+function selectedItem() { return slots[selSlot]; }   // use this later for tools / placing things
+
+// Adds n items. Returns how many did NOT fit (0 = everything fit).
+function addItem(kind, n) {
+  for (let i = 0; i < SLOT_COUNT && n > 0; i++) {
+    const s = slots[i];
+    if (s && s.kind === kind && s.count < STACK_MAX) {
+      const m = Math.min(n, STACK_MAX - s.count);
+      s.count += m; n -= m;
     }
+  }
+  for (let i = 0; i < SLOT_COUNT && n > 0; i++) {
+    if (!slots[i]) {
+      const m = Math.min(n, STACK_MAX);
+      slots[i] = { kind, count: m }; n -= m;
+    }
+  }
+  return n;
+}
+
+function cleanStack(s) {
+  if (!s || !isItemKind(s.kind)) return null;
+  const c = Math.floor(Number(s.count));
+  if (!(c > 0)) return null;
+  return { kind: s.kind, count: Math.min(c, STACK_MAX) };
+}
+
+// Used when loading a save (new saves have slots, old saves only had inv counts)
+function loadInventory(d) {
+  slots = new Array(SLOT_COUNT).fill(null);
+  craft = new Array(4).fill(null);
+  held = null;
+  invOpen = false;
+  if (Array.isArray(d.slots)) {
+    for (let i = 0; i < SLOT_COUNT; i++) slots[i] = cleanStack(d.slots[i]);
+  } else if (d.inv) {
+    Object.keys(d.inv).forEach((k) => { if (isItemKind(k) && d.inv[k] > 0) addItem(k, d.inv[k]); });
+  }
+  if (Array.isArray(d.craft)) for (let i = 0; i < 4; i++) craft[i] = cleanStack(d.craft[i]);
+  const h = cleanStack(d.held);
+  if (h) addItem(h.kind, h.count);
+  selSlot = Math.max(0, Math.min(SLOTS - 1, d.sel | 0));
+}
+
+/* ---------- crafting ---------- */
+
+function craftResult() {
+  const have = craft.filter(Boolean).map((c) => c.kind).sort().join(",");
+  if (!have) return null;
+  for (const r of RECIPES) if (r.in.slice().sort().join(",") === have) return r;
+  return null;
+}
+
+function takeCraftResult() {
+  const rec = craftResult();
+  if (!rec) return;
+  if (held && (held.kind !== rec.out || held.count + rec.n > STACK_MAX)) { showToast("Hands full"); return; }
+  if (held) held.count += rec.n;
+  else held = { kind: rec.out, count: rec.n };
+  for (let i = 0; i < 4; i++) {
+    if (craft[i]) { craft[i].count--; if (craft[i].count <= 0) craft[i] = null; }
+  }
+}
+
+/* ---------- open / close ---------- */
+
+function toggleInventory() {
+  if (state !== "play") return;
+  if (invOpen) closeInventory();
+  else { invOpen = true; stopMoving(); }
+}
+
+function closeInventory() {
+  if (held) {
+    const left = addItem(held.kind, held.count);
+    if (left > 0) { held.count = left; showToast("Bag full - make room"); return; }
+    held = null;
+  }
+  for (let i = 0; i < 4; i++) {
+    const c = craft[i];
+    if (!c) continue;
+    const left = addItem(c.kind, c.count);
+    if (left === 0) craft[i] = null; else c.count = left;
+  }
+  invOpen = false;
+}
+
+/* ---------- layout (shared by drawing and touching) ---------- */
+
+function invLayout() {
+  const PAD = 22, TITLE = 46, STEP = SLOT + SLOT_GAP;
+  const gw = SLOTS * SLOT + (SLOTS - 1) * SLOT_GAP;
+  const craftH = 2 * SLOT + SLOT_GAP;
+  const pw = gw + PAD * 2;
+  const ph = PAD + TITLE + craftH + 20 + (3 * SLOT + 2 * SLOT_GAP) + 16 + SLOT + PAD;
+  const px = Math.round((VW - pw) / 2), py = Math.round((VH - ph) / 2) - 10;
+  const gx = px + PAD, cy = py + PAD + TITLE;
+  const my = cy + craftH + 20;
+  const hy = my + 3 * SLOT + 2 * SLOT_GAP + 16;
+  const cx = gx + 4 * STEP;                       // crafting grid x
+  return { px, py, pw, ph, gx, cy, my, hy, cx, craftH, STEP, PAD };
+}
+
+function invRects() {
+  const L = invLayout(), out = [];
+  const R = (type, i, x, y, w) => out.push({ type, i, x, y, w: w || SLOT, h: w || SLOT });
+  for (let c = 0; c < SLOTS; c++) R("slot", c, L.gx + c * L.STEP, L.hy);                       // hotbar row
+  for (let r = 0; r < 3; r++) for (let c = 0; c < SLOTS; c++)
+    R("slot", SLOTS + r * SLOTS + c, L.gx + c * L.STEP, L.my + r * L.STEP);                  // bag rows
+  for (let k = 0; k < 4; k++) R("craft", k, L.cx + (k % 2) * L.STEP, L.cy + (k >> 1) * L.STEP);
+  R("out", 0, L.cx + 2 * L.STEP + 56, L.cy + (L.craftH - SLOT) / 2);
+  R("close", 0, L.px + L.pw - L.PAD - 42, L.py + 14, 42);
+  return out;
+}
+
+/* ---------- touching ---------- */
+
+function clickSlot(arr, i) {
+  const s = arr[i];
+  if (!held) { if (s) { held = s; arr[i] = null; } return; }      // pick the stack up
+  if (!s) { arr[i] = held; held = null; return; }                 // put it down
+  if (s.kind === held.kind) {                                     // merge (max 50)
+    const m = Math.min(STACK_MAX - s.count, held.count);
+    s.count += m; held.count -= m;
+    if (held.count <= 0) held = null;
+    return;
+  }
+  arr[i] = held; held = s;                                        // swap
+}
+
+// Crafting cells take ONE item at a time, so a stack of 5 fiber makes 5 ropes
+function clickCraft(i) {
+  const s = craft[i];
+  if (!held) { if (s) { held = s; craft[i] = null; } return; }
+  if (!s) {
+    craft[i] = { kind: held.kind, count: 1 };
+    if (--held.count <= 0) held = null;
+  } else if (s.kind === held.kind && s.count < STACK_MAX) {
+    s.count++;
+    if (--held.count <= 0) held = null;
+  } else if (held.count === 1) { craft[i] = held; held = s; }
+  else showToast("Put your stack down first");
+}
+
+function invTap(x, y) {
+  for (const r of invRects()) {
+    if (x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h) continue;
+    if (r.type === "close") closeInventory();
+    else if (r.type === "out") takeCraftResult();
+    else if (r.type === "craft") clickCraft(r.i);
+    else clickSlot(slots, r.i);
+    return;
+  }
+}
+
+function hotbarRect(i) {
+  const total = SLOTS * SLOT + (SLOTS - 1) * SLOT_GAP;
+  return { x: (VW - total) / 2 + i * (SLOT + SLOT_GAP), y: VH - SLOT - 18 };
+}
+
+function hotbarTap(x, y) {
+  for (let i = 0; i < SLOTS; i++) {
+    const r = hotbarRect(i);
+    if (x >= r.x && x <= r.x + SLOT && y >= r.y - 6 && y <= r.y + SLOT + 6) {
+      selSlot = i;
+      const s = slots[i];
+      showToast(s ? itemLabel(s.kind) : "Empty slot " + (i + 1));
+      return;
+    }
+  }
+}
+
+function selectSlot(i) {
+  selSlot = i;
+  const s = slots[i];
+  showToast(s ? itemLabel(s.kind) : "Empty slot " + (i + 1));
+}
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (state !== "play") return;
+  const b = canvas.getBoundingClientRect();
+  const x = (e.clientX - b.left) * VW / b.width, y = (e.clientY - b.top) * VH / b.height;
+  e.preventDefault();
+  if (invOpen) invTap(x, y); else hotbarTap(x, y);
+});
+
+/* ---------- drawing ---------- */
+
+function drawStack(s, x, y) {
+  if (!s) return;
+  const k = PICK_KINDS[s.kind];
+  if (k) {
+    if (k.ready) {
+      const sc = Math.min((SLOT - 18) / k.fw, (SLOT - 18) / k.fh);
+      const dw = k.fw * sc, dh = k.fh * sc;
+      ctx.drawImage(k.image, 0, 0, k.fw, k.fh,
+        Math.round(x + (SLOT - dw) / 2), Math.round(y + (SLOT - dh) / 2), Math.round(dw), Math.round(dh));
+    }
+  } else if (CRAFTED[s.kind]) {
+    ctx.font = "34px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#fff";
+    ctx.fillText(CRAFTED[s.kind].icon, x + SLOT / 2, y + SLOT / 2 - 2);
+    ctx.textBaseline = "alphabetic";
+  }
+  if (s.count > 1) {
     ctx.font = "bold 20px 'Courier New', monospace";
     ctx.textAlign = "right";
     ctx.fillStyle = "#000";
-    ctx.fillText(inv[kind], x + SLOT - 5, y0 + SLOT - 4);
+    ctx.fillText(s.count, x + SLOT - 5, y + SLOT - 4);
     ctx.fillStyle = "#fff";
-    ctx.fillText(inv[kind], x + SLOT - 7, y0 + SLOT - 6);
+    ctx.fillText(s.count, x + SLOT - 7, y + SLOT - 6);
+  }
+  ctx.textAlign = "start";
+}
+
+function drawSlotBox(x, y, stack, selected) {
+  ctx.fillStyle = "rgba(0,0,0,0.6)";
+  ctx.fillRect(x, y, SLOT, SLOT);
+  ctx.strokeStyle = selected ? "#ffe27a" : "#000";
+  ctx.lineWidth = 4;
+  ctx.strokeRect(x, y, SLOT, SLOT);
+  ctx.strokeStyle = selected ? "rgba(255,226,122,0.6)" : "rgba(255,255,255,0.35)";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x + 4, y + 4, SLOT - 8, SLOT - 8);
+  drawStack(stack, x, y);
+}
+
+function drawInventory() {
+  const L = invLayout();
+  ctx.fillStyle = "rgba(0,0,0,0.5)";
+  ctx.fillRect(0, 0, VW, VH);
+
+  // panel
+  ctx.fillStyle = "rgba(28,30,40,0.96)";
+  ctx.fillRect(L.px, L.py, L.pw, L.ph);
+  ctx.strokeStyle = "#000";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(L.px, L.py, L.pw, L.ph);
+  ctx.strokeStyle = "rgba(255,255,255,0.25)";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(L.px + 6, L.py + 6, L.pw - 12, L.ph - 12);
+
+  ctx.font = "bold 30px 'Courier New', monospace";
+  ctx.fillStyle = "#ffe27a";
+  ctx.fillText("BACKPACK", L.gx, L.py + L.PAD + 30);
+
+  // recipe hints (left of the crafting grid)
+  RECIPES.forEach((r, k) => {
+    const names = {};
+    r.in.forEach((i) => { names[i] = (names[i] || 0) + 1; });
+    const ing = Object.keys(names).map((i) => (names[i] > 1 ? names[i] + " " : "") + itemLabel(i)).join(" + ");
+    const y = L.cy + 16 + k * 33;
+    ctx.font = "bold 15px 'Courier New', monospace";
+    ctx.fillStyle = "#fff";
+    ctx.fillText((r.n > 1 ? r.n + " " : "") + itemLabel(r.out), L.gx, y);
+    ctx.font = "13px 'Courier New', monospace";
+    ctx.fillStyle = "#9fb0c8";
+    ctx.fillText(ing, L.gx, y + 15);
+  });
+
+  ctx.font = "bold 14px 'Courier New', monospace";
+  ctx.fillStyle = "#9fb0c8";
+  ctx.fillText("CRAFTING 2x2", L.cx, L.cy - 6);
+
+  // all slots, crafting cells, result
+  const res = craftResult();
+  for (const r of invRects()) {
+    if (r.type === "slot") drawSlotBox(r.x, r.y, slots[r.i], r.i === selSlot);
+    else if (r.type === "craft") drawSlotBox(r.x, r.y, craft[r.i], false);
+    else if (r.type === "out") {
+      const o = r.x - 44;
+      ctx.fillStyle = "#cfd8e8";
+      ctx.font = "bold 34px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("▶", o + 10, r.y + SLOT / 2 + 12);
+      ctx.textAlign = "start";
+      drawSlotBox(r.x, r.y, res ? { kind: res.out, count: res.n } : null, !!res);
+    } else if (r.type === "close") {
+      ctx.fillStyle = "rgba(160,40,40,0.9)";
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+      ctx.strokeStyle = "#000";
+      ctx.lineWidth = 4;
+      ctx.strokeRect(r.x, r.y, r.w, r.h);
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 28px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("X", r.x + r.w / 2, r.y + r.h / 2 + 10);
+      ctx.textAlign = "start";
+    }
+  }
+
+  // thin line between the bag rows and the hotbar row
+  ctx.fillStyle = "rgba(255,255,255,0.2)";
+  ctx.fillRect(L.gx, L.hy - 9, L.pw - L.PAD * 2, 2);
+
+  // the stack you are carrying
+  if (held) {
+    const hx = L.px + L.pw - L.PAD - 42 - 18 - SLOT, hy = L.py + 4;
+    ctx.font = "bold 16px 'Courier New', monospace";
+    ctx.fillStyle = "#ffe27a";
+    ctx.textAlign = "right";
+    ctx.fillText("HOLDING", hx - 8, hy + SLOT / 2 + 5);
     ctx.textAlign = "start";
+    drawSlotBox(hx, hy, held, true);
+  }
+}
+
+function drawHud() {
+  if (invOpen) { drawInventory(); return; }
+  for (let i = 0; i < SLOTS; i++) {
+    const r = hotbarRect(i);
+    drawSlotBox(r.x, r.y, slots[i], i === selSlot);
   }
 }
 
@@ -326,7 +642,7 @@ function onInteract(info) {
 }
 
 function interact() {
-  if (state !== "play") return;
+  if (state !== "play" || invOpen) return;
   if (tryPickup()) return;
   const v = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[player.dir];
   // A point just in front of the character
@@ -757,7 +1073,10 @@ function getSaveData() {
     x: player.x,
     y: player.y,
     dir: player.dir,
-    inv: inv,
+    slots: slots,
+    craft: craft,
+    held: held,
+    sel: selSlot,
     taken: Array.from(taken),
     time: gameTime,
     day: dayCount,
@@ -770,7 +1089,7 @@ function applySaveData(d) {
   player.x = d.x;
   player.y = d.y;
   player.dir = d.dir || "down";
-  inv = { ...EMPTY_INV, ...(d.inv || {}) };
+  loadInventory(d);   // also reads old saves that only had counts
   dayCount = d.day || 1;
   taken = new Set(d.taken || []);
   gameTime = d.time || 0;
@@ -862,12 +1181,14 @@ function bindClick(id, fn) {
 bindClick("btnNew", newGame);
 bindClick("btnContinue", continueGame);
 bindClick("btnSave", saveGame);
+bindClick("btnBag", toggleInventory);
 
 showHome();
 
 /* ================= GAME ================= */
 
 function update() {
+  if (invOpen) { player.moving = false; player.dist = 0; return; }
   const sp = player.speed * (keys.run ? RUN_MULT : 1) * (feetInWater() ? WADE_MULT : 1);
 
   let dx = 0, dy = 0;
@@ -1368,18 +1689,22 @@ function fxLighting(t) {
   g.fillStyle = "rgb(" + (s.r | 0) + "," + (s.g | 0) + "," + (s.b | 0) + ")";
   g.fillRect(0, 0, W, H);
 
-  // Warm lantern glow around the player at night (smooth falloff, tiny flicker)
+  // Soft light around the player at night: small, dim and slightly warm, with a very
+  // gentle flicker. It lets you see a little around you, like faint moonlight, not a torch.
+  // Make it brighter: raise GLOW_POWER. Make it bigger: raise GLOW_RADIUS.
   if (s.night > 0.05) {
+    const GLOW_RADIUS = 230;   // game pixels (the old torch look was 340)
+    const GLOW_POWER = 0.34;   // 0 = off, old torch look was about 0.9
     g.globalCompositeOperation = "lighter";
-    const px = (player.x - camera.x) / 4, py = (player.y - camera.y - 36) / 4;
-    const R = (340 + 7 * Math.sin(t / 170) + 4 * Math.sin(t / 61)) / 4;
-    const I = Math.min(1, s.night * 1.15);
+    const px = (player.x - camera.x) / 4, py = (player.y - camera.y - 20) / 4;
+    const R = GLOW_RADIUS * (1 + 0.012 * Math.sin(t / 420) + 0.008 * Math.sin(t / 130)) / 4;
+    const I = Math.min(1, s.night * 1.1) * GLOW_POWER;
     const gr = g.createRadialGradient(px, py, 0, px, py, R);
-    gr.addColorStop(0.00, "rgba(255,226,170," + (0.90 * I).toFixed(3) + ")");
-    gr.addColorStop(0.25, "rgba(255,208,140," + (0.70 * I).toFixed(3) + ")");
-    gr.addColorStop(0.55, "rgba(255,182,110," + (0.34 * I).toFixed(3) + ")");
-    gr.addColorStop(0.80, "rgba(255,160,90," + (0.10 * I).toFixed(3) + ")");
-    gr.addColorStop(1.00, "rgba(255,150,80,0)");
+    gr.addColorStop(0.00, "rgba(255,226,190," + (I).toFixed(3) + ")");
+    gr.addColorStop(0.20, "rgba(255,222,185," + (I * 0.78).toFixed(3) + ")");
+    gr.addColorStop(0.45, "rgba(240,210,180," + (I * 0.42).toFixed(3) + ")");
+    gr.addColorStop(0.70, "rgba(215,195,180," + (I * 0.15).toFixed(3) + ")");
+    gr.addColorStop(1.00, "rgba(200,190,185,0)");
     g.fillStyle = gr;
     g.fillRect(0, 0, W, H);
   }
