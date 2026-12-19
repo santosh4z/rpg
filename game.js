@@ -152,7 +152,7 @@ function blocked(x, y) {
 
 /* ================= PICKUPS (small sticks and rocks) ================= */
 
-const PICK_CHANCE = 20;     // percent of grass tiles that hold an item
+const PICK_CHANCE = 10;     // percent of grass tiles that hold an item
 const PICK_RANGE = 110;     // how close you must be to pick one up (A button)
 const PICK_KINDS = {
   stick: { file: "sticks.png", frames: 6, width: 44, label: "Stick" },
@@ -213,6 +213,11 @@ function tryPickup() {
     }
   }
   if (!best) return false;
+  // You must stand still to pick something up (not while walking or running)
+  if (player.moving || keys.left || keys.right || keys.up || keys.down) {
+    showToast("Stand still to pick up");
+    return true;
+  }
   taken.add(best.key);
   inv[best.kind]++;
   showToast("+1 " + PICK_KINDS[best.kind].label);
@@ -626,7 +631,7 @@ function update() {
   player.moving = moved > 0;
   if (player.moving) player.dist += moved;
   else player.dist = 0;
-  fxStep(moved);
+  fxSafe(fxStep, moved);
 
   camera.x = Math.max(0, Math.min(world.w - VW, player.x - VW / 2));
   camera.y = Math.max(0, Math.min(world.h - VH, player.y - VH / 2));
@@ -660,26 +665,28 @@ function draw(t) {
   // 2) Water (smooth shape)
   if (anyWater) drawWater(t);
 
-  // 3) Footprints and shadows on the ground, then pickups
-  fxGround();
+  // 3) Footprints, shadows and dust on the ground, then pickups
+  fxSafe(fxGround);
   drawPickups();
 
-  // 4) Bushes, trees and the player (back to front), then dust
+  // 4) Bushes, trees and the player (back to front)
   drawObjects();
-  fxDust();
 
   // 5) Day / night light, floating lights, soft dark edges
-  fxLighting(t);
-  fxSparkles(t);
-  fxVignette();
+  fxSafe(fxLighting, t);
+  fxSafe(fxAtmosphere);
+  fxSafe(fxSparkles, t);
+  fxSafe(fxVignette);
 
-  // 6) Clock, item bar and messages (these are not tinted)
-  drawClock();
+  // 6) Time icon, item bar and messages (these are not tinted)
+  fxSafe(drawClock);
   drawHud();
   drawToast();
 }
 
 /* ================= DAY / NIGHT, SHADOWS AND EFFECTS ================= */
+/* Everything visual-only lives in this block. If anything in here ever
+   throws an error, fxSafe() switches the effects off and the game keeps running. */
 
 const DAY_MS = 8 * 60 * 1000;     // length of the day   (8 minutes)
 const NIGHT_MS = 8 * 60 * 1000;   // length of the night (8 minutes)
@@ -687,23 +694,35 @@ const CYCLE_MS = DAY_MS + NIGHT_MS;
 let gameTime = 0;                 // ms into the cycle, 0 = sunrise (saved with the game)
 
 // Screen colour over the cycle: [position 0..1, r, g, b]
-// 0 to 0.5 is the day, 0.5 to 1 is the night. 255,255,255 = no tint.
+// 0 to 0.5 = day, 0.5 to 1 = night. 255,255,255 = no tint.
 const FX_TINT = [
-  [0.00, 255, 226, 180],   // sunrise
-  [0.07, 255, 252, 244],
-  [0.40, 255, 255, 255],   // full day
-  [0.47, 255, 176, 112],   // sunset
-  [0.53,  96,  96, 160],   // dusk
-  [0.58,  58,  72, 134],   // night
-  [0.90,  58,  72, 134],
-  [0.96, 190, 140, 150],   // before sunrise
-  [1.00, 255, 226, 180],
+  [0.00, 255, 214, 170],   // sunrise
+  [0.08, 255, 246, 232],
+  [0.38, 255, 255, 255],   // full day
+  [0.46, 255, 190, 130],   // sunset
+  [0.53, 130, 112, 170],   // dusk
+  [0.59,  78,  96, 160],   // night
+  [0.88,  78,  96, 160],
+  [0.95, 170, 130, 160],   // before sunrise
+  [1.00, 255, 214, 170],
 ];
 
-const fxState = { p: 0, r: 255, g: 255, b: 255, night: 0, sx: -1, len: 1, sa: 0.3 };
+const fxState = { p: 0, r: 255, g: 255, b: 255, night: 0, sx: -1, len: 1, sa: 0.3, horizon: 0 };
 const fxLerp = (a, b, u) => a + (b - a) * u;
 const fxRnd = (a, b) => a + Math.random() * (b - a);
 const fxWrap = (v, m) => ((v % m) + m) % m;
+
+let fxBroken = false;
+function fxSafe(fn, arg) {
+  if (fxBroken) return;
+  try { fn(arg); }
+  catch (e) {
+    fxBroken = true;
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    console.error("effects disabled:", e);
+  }
+}
 
 function fxCompute() {
   const s = fxState;
@@ -711,26 +730,31 @@ function fxCompute() {
     ? (gameTime / DAY_MS) * 0.5
     : 0.5 + ((gameTime - DAY_MS) / NIGHT_MS) * 0.5;
 
+  // Smooth colour blend between the key colours
   let i = 1;
   while (i < FX_TINT.length - 1 && FX_TINT[i][0] < s.p) i++;
-  const a = FX_TINT[i - 1], b = FX_TINT[i], u = (s.p - a[0]) / (b[0] - a[0]);
+  const a = FX_TINT[i - 1], b = FX_TINT[i];
+  let u = (s.p - a[0]) / (b[0] - a[0]);
+  u = u * u * (3 - 2 * u);
   s.r = fxLerp(a[1], b[1], u);
   s.g = fxLerp(a[2], b[2], u);
   s.b = fxLerp(a[3], b[3], u);
   const lum = s.r * 0.3 + s.g * 0.59 + s.b * 0.11;
-  s.night = Math.max(0, Math.min(1, (255 - lum) / 180));
+  s.night = Math.max(0, Math.min(1, (255 - lum) / 165));
 
-  // Sun (day) and moon (night) move across the sky: shadows swing and change length
+  // Sun (day) and moon (night): shadows swing from side to side and change length
   if (s.p < 0.5) {
-    const u2 = s.p / 0.5;
+    const u2 = s.p / 0.5, h = Math.sin(u2 * Math.PI);
     s.sx = -Math.cos(u2 * Math.PI);
-    s.len = 1 - 0.65 * Math.sin(u2 * Math.PI);
-    s.sa = 0.18 + 0.14 * Math.sin(u2 * Math.PI);
+    s.len = 1 - 0.6 * h;
+    s.sa = 0.20 + 0.14 * h;
+    s.horizon = Math.pow(1 - h, 2);          // 1 at sunrise / sunset, 0 at noon
   } else {
-    const u2 = (s.p - 0.5) / 0.5;
+    const u2 = (s.p - 0.5) / 0.5, h = Math.sin(u2 * Math.PI);
     s.sx = Math.cos(u2 * Math.PI);
-    s.len = 1 - 0.4 * Math.sin(u2 * Math.PI);
-    s.sa = 0.18 - 0.10 * Math.sin(u2 * Math.PI);
+    s.len = 1 - 0.35 * h;
+    s.sa = 0.20 - 0.11 * h;
+    s.horizon = 0;
   }
 }
 fxCompute();
@@ -766,7 +790,7 @@ function fxUpdate(dt) {
   }
 }
 
-// Called every frame with the distance walked: footprints + dust puffs
+// Called every frame with the distance walked: footprints + small dust at the feet
 function fxStep(moved) {
   if (!moved) { fxStepAcc = STEP_DIST * 0.5; return; }
   fxStepAcc += moved;
@@ -775,37 +799,74 @@ function fxStep(moved) {
   fxStepSide = -fxStepSide;
 
   const vert = player.dir === "up" || player.dir === "down";
+  const feetY = player.y + player.r;
   fxPrints.push({
     x: player.x + (vert ? fxStepSide * 9 : 0),
-    y: player.y + player.r - 6 + (vert ? 0 : fxStepSide * 5),
+    y: feetY - 6 + (vert ? 0 : fxStepSide * 5),
     rx: vert ? 4 : 6, ry: vert ? 6 : 4, age: 0, life: 5000,
   });
   if (fxPrints.length > 100) fxPrints.shift();
 
+  // Dust: low, flat puffs at the heels. Walking = one tiny puff, running = a few.
+  // They are drawn UNDER the player (see fxGround), so they never cover the body.
   const back = player.dir === "right" ? -1 : player.dir === "left" ? 1 : 0;
-  const n = keys.run ? 4 : 2;
+  const n = keys.run ? 3 : 1;
   for (let i = 0; i < n; i++) {
     fxParts.push({
-      x: player.x + fxRnd(-10, 10), y: player.y + player.r - 4,
-      vx: fxRnd(-0.4, 0.4) + back * 0.4, vy: fxRnd(-0.5, -0.1),
-      s: fxRnd(4, 7), age: 0, life: fxRnd(380, 620),
+      x: player.x + back * 12 + fxRnd(-9, 9),
+      y: feetY - fxRnd(0, 4),
+      vx: back * fxRnd(0.1, 0.35) + fxRnd(-0.15, 0.15),
+      vy: -fxRnd(0.02, 0.1),
+      s: keys.run ? fxRnd(3, 5.5) : fxRnd(2, 3.5),
+      age: 0, life: fxRnd(350, 550),
     });
   }
-  if (fxParts.length > 80) fxParts.splice(0, fxParts.length - 80);
+  if (fxParts.length > 60) fxParts.splice(0, fxParts.length - 60);
 }
 
-/* ---------- shadows + footprints (drawn on the ground) ---------- */
+/* ---------- shadows ---------- */
 
-function fxEllipse(x, y, rx, ry, rot, a) {
+// Soft ground ellipse (used for small things and trunk contact)
+function fxEllipse(x, y, rx, ry, a) {
   ctx.fillStyle = "rgba(8,18,10," + a.toFixed(3) + ")";
   ctx.beginPath();
-  ctx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
   ctx.fill();
 }
-// soft shadow = a big faint ellipse under a smaller darker one
-function fxShadow(x, y, rx, ry, rot, a) {
-  fxEllipse(x, y, rx * 1.25, ry * 1.3, rot, a * 0.45);
-  fxEllipse(x, y, rx, ry, rot, a);
+function fxContact(x, y, rx, ry, a) {
+  fxEllipse(x, y, rx * 1.3, ry * 1.4, a * 0.45);
+  fxEllipse(x, y, rx, ry, a);
+}
+
+// A dark, slightly blurred copy of a sprite sheet (made once, then reused)
+const fxShadowSheets = new Map();
+function fxShadowSheet(key, img) {
+  let c = fxShadowSheets.get(key);
+  if (c) return c;
+  c = document.createElement("canvas");
+  c.width = img.width;
+  c.height = img.height;
+  const g = c.getContext("2d");
+  g.filter = "blur(3px)";                 // ignored by very old browsers
+  g.drawImage(img, 0, 0);
+  g.filter = "none";
+  g.globalCompositeOperation = "source-in";
+  g.fillStyle = "#08120a";
+  g.fillRect(0, 0, c.width, c.height);
+  fxShadowSheets.set(key, c);
+  return c;
+}
+
+// Casts the real shape of a sprite onto the ground: the picture is flipped
+// down from its base and leaned away from the sun / moon.
+function fxCast(key, img, sx, sy, sw, sh, baseX, baseY, dw, dh, a) {
+  const S = fxState.sx, L = fxState.len;
+  ctx.save();
+  ctx.globalAlpha = Math.min(0.5, a);
+  ctx.translate(Math.round(baseX), Math.round(baseY));
+  ctx.transform(1, 0, -S * L * 0.5, -(0.08 + 0.2 * L), 0, 0);
+  ctx.drawImage(fxShadowSheet(key, img), sx, sy, sw, sh, -dw / 2, -dh, dw, dh);
+  ctx.restore();
 }
 
 function fxGround() {
@@ -820,7 +881,7 @@ function fxGround() {
     ctx.fill();
   }
 
-  // Trees and bushes
+  // Trees and bushes cast their own shape
   const c0 = Math.floor(camera.x / TILE) - OBJ_MARGIN_X;
   const c1 = Math.ceil((camera.x + VW) / TILE) + OBJ_MARGIN_X;
   const r0 = Math.floor(camera.y / TILE);
@@ -834,14 +895,12 @@ function fxGround() {
       const off = treeOffset(c, r);
       const cx = (c + 0.5) * TILE + off.x - camera.x;
       const base = objectBaseY(r, c) - camera.y;
-      const dw = sp.fw * sizeFactor(sp, c, r);
-      if (tile.sprite === "tree") {
-        const rx = dw * (0.20 + 0.10 * L);
-        fxShadow(cx + S * L * dw * 0.30, base - 2 + L * 6, rx, rx * 0.36, -S * 0.12, A * 1.1);
-        fxShadow(cx, base - 1, 20, 7, 0, A * 1.2);
-      } else {
-        fxShadow(cx + S * L * 10, base - 1, dw * 0.30, dw * 0.11, 0, A);
-      }
+      const k = sizeFactor(sp, c, r);
+      const dw = sp.fw * k, dh = sp.fh * k;
+      const f = pickFrame(sp, c, r);
+      const isTree = tile.sprite === "tree";
+      fxCast(tile.sprite, sp.image, f * sp.fw, 0, sp.fw, sp.fh, cx, base - 2, dw, dh, A * (isTree ? 1.5 : 1.2));
+      fxContact(cx, base - 1, isTree ? 20 : dw * 0.28, isTree ? 7 : dw * 0.1, A * 1.2);
     }
   }
 
@@ -852,24 +911,27 @@ function fxGround() {
     for (let c = pc0; c < pc1; c++) {
       const it = pickupAt(c, r);
       if (!it) continue;
-      fxShadow(it.x - camera.x + S * L * 4, it.y - camera.y + (it.kind === "rock" ? 9 : 5),
-        13, 4.5, 0, A * 1.1);
+      fxContact(it.x - camera.x + S * L * 4, it.y - camera.y + (it.kind === "rock" ? 9 : 5), 13, 4.5, A * 1.1);
     }
   }
 
-  // Player
-  fxShadow(player.x - camera.x + S * L * 14, player.y + player.r - camera.y - 3 + L * 2,
-    22 + 6 * L, 8, -S * 0.1, A * 1.3);
-}
+  // Player: cast the real sprite frame, plus a contact shadow at the feet
+  const px = player.x - camera.x, feet = player.y + player.r - camera.y;
+  if (sprite.ready) {
+    const fw = sprite.width / 3, fh = sprite.height / 4;
+    const dw = fw * (SPRITE_H / fh);
+    const col = player.moving ? WALK[Math.floor(player.dist / STEP_DIST) % WALK.length] : IDLE_FRAME;
+    fxCast("player", sprite, col * fw, DIR_ROW[player.dir] * fh, fw, fh, px, feet - 2, dw, SPRITE_H, A * 1.4);
+  }
+  fxContact(px, feet - 3, 20, 7, A * 1.2);
 
-/* ---------- dust puffs ---------- */
-
-function fxDust() {
+  // Dust (under the player, flat and low)
   for (const p of fxParts) {
     const u = p.age / p.life;
-    ctx.fillStyle = "rgba(214,222,170," + (0.45 * (1 - u)).toFixed(3) + ")";
+    const s = p.s * (1 + u * 1.2);
+    ctx.fillStyle = "rgba(218,222,176," + (0.4 * (1 - u)).toFixed(3) + ")";
     ctx.beginPath();
-    ctx.arc(p.x - camera.x, p.y - camera.y, p.s * (1 + u * 1.8), 0, Math.PI * 2);
+    ctx.ellipse(p.x - camera.x, p.y - camera.y, s * 1.4, s * 0.7, 0, 0, Math.PI * 2);
     ctx.fill();
   }
 }
@@ -894,16 +956,18 @@ function fxLighting(t) {
   g.fillStyle = "rgb(" + (s.r | 0) + "," + (s.g | 0) + "," + (s.b | 0) + ")";
   g.fillRect(0, 0, W, H);
 
-  // Warm lantern glow around the player at night
+  // Warm lantern glow around the player at night (smooth falloff, tiny flicker)
   if (s.night > 0.05) {
     g.globalCompositeOperation = "lighter";
-    const px = (player.x - camera.x) / 4, py = (player.y - camera.y - 30) / 4;
-    const R = (300 + 8 * Math.sin(t / 180) + 5 * Math.sin(t / 70)) / 4;   // slight flicker
-    const I = Math.min(1, s.night * 1.1);
+    const px = (player.x - camera.x) / 4, py = (player.y - camera.y - 36) / 4;
+    const R = (340 + 7 * Math.sin(t / 170) + 4 * Math.sin(t / 61)) / 4;
+    const I = Math.min(1, s.night * 1.15);
     const gr = g.createRadialGradient(px, py, 0, px, py, R);
-    gr.addColorStop(0, "rgba(255,214,150," + (0.95 * I).toFixed(3) + ")");
-    gr.addColorStop(0.45, "rgba(255,190,120," + (0.55 * I).toFixed(3) + ")");
-    gr.addColorStop(1, "rgba(255,170,100,0)");
+    gr.addColorStop(0.00, "rgba(255,226,170," + (0.90 * I).toFixed(3) + ")");
+    gr.addColorStop(0.25, "rgba(255,208,140," + (0.70 * I).toFixed(3) + ")");
+    gr.addColorStop(0.55, "rgba(255,182,110," + (0.34 * I).toFixed(3) + ")");
+    gr.addColorStop(0.80, "rgba(255,160,90," + (0.10 * I).toFixed(3) + ")");
+    gr.addColorStop(1.00, "rgba(255,150,80,0)");
     g.fillStyle = gr;
     g.fillRect(0, 0, W, H);
   }
@@ -915,13 +979,35 @@ function fxLighting(t) {
   ctx.restore();
 }
 
+// Warm glow from the sun side at sunrise / sunset, cool moonlight at night
+function fxAtmosphere() {
+  const s = fxState;
+  ctx.save();
+  ctx.globalCompositeOperation = "screen";
+  if (s.p < 0.5 && s.horizon > 0.02) {
+    const fromLeft = s.p < 0.25;
+    const gr = ctx.createLinearGradient(fromLeft ? 0 : VW, 0, fromLeft ? VW * 0.75 : VW * 0.25, 0);
+    gr.addColorStop(0, "rgba(255,170,90," + (0.26 * s.horizon).toFixed(3) + ")");
+    gr.addColorStop(1, "rgba(255,170,90,0)");
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, 0, VW, VH);
+  } else if (s.night > 0.1) {
+    const gr = ctx.createLinearGradient(0, 0, 0, VH * 0.7);
+    gr.addColorStop(0, "rgba(120,150,255," + (0.12 * s.night).toFixed(3) + ")");
+    gr.addColorStop(1, "rgba(120,150,255,0)");
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, 0, VW, VH);
+  }
+  ctx.restore();
+}
+
 /* ---------- pollen by day, fireflies by night ---------- */
 
-const FX_MOTES = Array.from({ length: 30 }, () => ({
+const FX_MOTES = Array.from({ length: 26 }, () => ({
   x: Math.random() * VW, y: Math.random() * VH,
   vx: fxRnd(0.01, 0.03), vy: fxRnd(-0.012, 0.004), ph: fxRnd(0, 6.3), s: Math.random() < 0.3 ? 4 : 3,
 }));
-const FX_FLIES = Array.from({ length: 22 }, () => ({
+const FX_FLIES = Array.from({ length: 20 }, () => ({
   x: Math.random() * VW, y: Math.random() * VH, sp: fxRnd(0.6, 1.4), ph: fxRnd(0, 6.3),
 }));
 
@@ -948,7 +1034,7 @@ function fxSparkles(t) {
       const x = fxWrap(m.x + t * m.vx - camera.x * 0.5, VW);
       const y = fxWrap(m.y + t * m.vy + Math.sin(t / 900 + m.ph) * 12 - camera.y * 0.5, VH);
       const tw = Math.sin(t / 600 + m.ph);
-      ctx.globalAlpha = day * (0.25 + 0.3 * tw * tw);
+      ctx.globalAlpha = day * (0.22 + 0.28 * tw * tw);
       ctx.fillRect(x | 0, y | 0, m.s, m.s);
     }
     ctx.globalAlpha = 1;
@@ -970,7 +1056,7 @@ function fxSparkles(t) {
   }
 }
 
-/* ---------- dark soft edges ---------- */
+/* ---------- soft dark edges (light by day, stronger at night) ---------- */
 
 let fxVig = null;
 function fxVignette() {
@@ -979,32 +1065,31 @@ function fxVignette() {
     fxVig.width = VW;
     fxVig.height = VH;
     const g = fxVig.getContext("2d");
-    const gr = g.createRadialGradient(VW / 2, VH / 2, VH * 0.42, VW / 2, VH / 2, VW * 0.68);
+    const gr = g.createRadialGradient(VW / 2, VH / 2, VH * 0.5, VW / 2, VH / 2, VW * 0.72);
     gr.addColorStop(0, "rgba(0,0,10,0)");
     gr.addColorStop(1, "rgba(0,0,10,0.5)");
     g.fillStyle = gr;
     g.fillRect(0, 0, VW, VH);
   }
-  ctx.globalAlpha = 0.7 + 0.3 * fxState.night;
+  ctx.globalAlpha = 0.3 + 0.5 * fxState.night;
   ctx.drawImage(fxVig, 0, 0);
   ctx.globalAlpha = 1;
 }
 
-/* ---------- clock (top left) ---------- */
+/* ---------- time indicator (top left): sun / moon + minutes left, 8 to 1 ---------- */
 
 function drawClock() {
   const isDay = gameTime < DAY_MS;
-  const left = Math.ceil((isDay ? DAY_MS - gameTime : CYCLE_MS - gameTime) / 1000);
-  const txt = (isDay ? "DAY " : "NIGHT ") + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
-  ctx.font = "bold 24px 'Courier New', monospace";
-  const w = ctx.measureText(txt).width + 64;
+  const left = isDay ? DAY_MS - gameTime : CYCLE_MS - gameTime;
+  const mins = Math.max(1, Math.ceil(left / 60000));
+
   ctx.fillStyle = "rgba(0,0,0,0.6)";
-  ctx.fillRect(14, 14, w, 40);
+  ctx.fillRect(14, 14, 92, 44);
   ctx.strokeStyle = "#000";
   ctx.lineWidth = 4;
-  ctx.strokeRect(14, 14, w, 40);
+  ctx.strokeRect(14, 14, 92, 44);
 
-  const ix = 38, iy = 34;
+  const ix = 40, iy = 36;
   if (isDay) {
     ctx.fillStyle = "#ffd84a";
     ctx.beginPath(); ctx.arc(ix, iy, 7, 0, Math.PI * 2); ctx.fill();
@@ -1012,17 +1097,20 @@ function drawClock() {
     ctx.fillRect(ix - 14, iy - 1, 5, 3); ctx.fillRect(ix + 9, iy - 1, 5, 3);
   } else {
     ctx.save();
-    ctx.beginPath(); ctx.arc(ix, iy, 9, 0, Math.PI * 2); ctx.clip();
+    ctx.beginPath(); ctx.arc(ix, iy, 10, 0, Math.PI * 2); ctx.clip();
     ctx.fillStyle = "#dfe8ff";
     ctx.beginPath();
-    ctx.arc(ix, iy, 9, 0, Math.PI * 2);
-    ctx.arc(ix + 5, iy - 3, 8, 0, Math.PI * 2);
+    ctx.arc(ix, iy, 10, 0, Math.PI * 2);
+    ctx.arc(ix + 6, iy - 3, 9, 0, Math.PI * 2);
     ctx.fill("evenodd");
     ctx.restore();
   }
+  ctx.font = "bold 32px 'Courier New', monospace";
   ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(txt, 58, 35);
+  ctx.fillText(String(mins), 78, 37);
+  ctx.textAlign = "start";
   ctx.textBaseline = "alphabetic";
 }
 
@@ -1030,7 +1118,7 @@ let lastT = 0;
 function loop(t) {
   const dt = Math.min(100, (t || 0) - lastT);
   lastT = t || 0;
-  if (state === "play") { update(); fxUpdate(dt); }
+  if (state === "play") { update(); fxSafe(fxUpdate, dt); }
   draw(t || 0);
   requestAnimationFrame(loop);
 }
