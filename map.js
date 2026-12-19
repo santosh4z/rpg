@@ -224,10 +224,17 @@ function drawObject(g, tile, col, row, camX, camY) {
   const f = pickFrame(sp, col, row);
   const k = sizeFactor(sp, col, row);
   const dw = sp.fw * k, dh = sp.fh * k;
+  // Gentle wind sway: the sprite leans a little around its base
+  const sway = Math.sin(performance.now() / 900 + col * 1.7 + row * 0.9) *
+    (tile.sprite === "tree" ? 0.012 : 0.02);
   g.imageSmoothingEnabled = true;
+  g.save();
+  g.translate(Math.round(cx), Math.round(base));
+  g.transform(1, 0, sway, 1, 0, 0);
   g.drawImage(
     sp.image, f * sp.fw, 0, sp.fw, sp.fh,
-    Math.round(cx - dw / 2), Math.round(base - dh), Math.round(dw), Math.round(dh)
+    Math.round(-dw / 2), Math.round(-dh), Math.round(dw), Math.round(dh)
   );
+  g.restore();
   g.imageSmoothingEnabled = false;
 }
