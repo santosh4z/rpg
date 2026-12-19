@@ -26,6 +26,7 @@ const GEN = {
   tribVar: 0.7,
   springLow: 0.42,       // rivers only exist where a slow noise is above this (higher = fewer rivers)
   springHigh: 0.56,
+  minPond: 8,            // water bodies of this many tiles or fewer are removed (max 10)
   mouthWiden: 1.7,       // rivers get wider where they reach a lake or the sea
   rocksMin: 1,           // big rocks per chunk (16 x 16 tiles): at least this many...
   rocksMax: 3,           // ...and at most this many (rocky areas lean toward the max)
@@ -203,43 +204,104 @@ function buildChunk(cx, cy) {
   const S = World.salt;
   const x0 = cx * CHUNK, y0 = cy * CHUNK;
 
-  // Coarse grids of the slow fields (step 4 and step 8), covering the chunk plus a border
-  const n4 = 6, o4x = x0 - 4, o4y = y0 - 4;
-  const n8 = 4, o8x = x0 - 8, o8y = y0 - 8;
-  const gH = lattice(fieldHeight, o4x, o4y, n4, 4);
+  // Coarse grids of the slow fields, covering the chunk plus a border
+  const n4 = 7, o4x = x0 - 4, o4y = y0 - 4;
   const gF = lattice(genForest, o4x, o4y, n4, 4);
   const gR = lattice(genRocky, o4x, o4y, n4, 4);
-  const gWX = lattice(fieldWarpX, o8x, o8y, n8, 8);
-  const gWY = lattice(fieldWarpY, o8x, o8y, n8, 8);
-  const gW = lattice(fieldWidth, o8x, o8y, n8, 8);
-  const gS = lattice(fieldSpring, o8x, o8y, n8, 8);
-  // river lines on the step 8 grid (re-using the bend we just measured)
-  const gN1 = new Float32Array(n8 * n8), gN2 = new Float32Array(n8 * n8);
-  for (let j = 0; j < n8; j++) {
-    for (let i = 0; i < n8; i++) {
-      const k = j * n8 + i, px = o8x + i * 8 + gWX[k], py = o8y + j * 8 + gWY[k];
-      gN1[k] = riverNoise(px, py, S[1], GEN.riverScale);
-      gN2[k] = riverNoise(px + 400, py - 250, S[9], GEN.riverScale * 0.62);
-    }
-  }
   const gC = lattice((x, y) => fbm(x / 9, y / 9, S[4], 2), x0 - 2, y0 - 2, 10, 2);   // tree clumps
 
-  // Water map with a 1 tile border, so shore checks work across chunk edges
-  const P = CHUNK + 2;
-  const water = new Uint8Array(P * P);
-  for (let j = 0; j < P; j++) {
-    for (let i = 0; i < P; i++) {
-      const x = x0 + i - 1, y = y0 + j - 1;
-      const e = latAt(gH, n4, o4x, o4y, 4, x, y);
-      if (e < GEN.seaLevel) { water[j * P + i] = 1; continue; }
-      const spring = latAt(gS, n8, o8x, o8y, 8, x, y);
-      if (spring <= 0) continue;
-      const near1 = Math.abs(latAt(gN1, n8, o8x, o8y, 8, x, y) - 0.5) < 0.13;
-      const near2 = Math.abs(latAt(gN2, n8, o8x, o8y, 8, x, y) - 0.5) < 0.13;
-      if (!near1 && !near2) continue;
-      water[j * P + i] = riverHere(x, y, e,
-        latAt(gWX, n8, o8x, o8y, 8, x, y), latAt(gWY, n8, o8x, o8y, 8, x, y),
-        latAt(gW, n8, o8x, o8y, 8, x, y), spring, near1, near2) ? 1 : 0;
+  // Grids for the water. b = border in tiles. Every grid point sits at the same place
+  // in the world for every chunk, so neighbour chunks always agree.
+  function waterGrids(b) {
+    const ox = x0 - b, oy = y0 - b, m4 = (CHUNK + 2 * b) / 4 + 1, m8 = (CHUNK + 2 * b) / 8 + 1;
+    const G = { ox, oy, m4, m8 };
+    G.H = lattice(fieldHeight, ox, oy, m4, 4);
+    G.WX = lattice(fieldWarpX, ox, oy, m8, 8);
+    G.WY = lattice(fieldWarpY, ox, oy, m8, 8);
+    G.W = lattice(fieldWidth, ox, oy, m8, 8);
+    G.S = lattice(fieldSpring, ox, oy, m8, 8);
+    // river lines on the step 8 grid (re-using the bend we just measured)
+    G.N1 = new Float32Array(m8 * m8);
+    G.N2 = new Float32Array(m8 * m8);
+    for (let j = 0; j < m8; j++) {
+      for (let i = 0; i < m8; i++) {
+        const k = j * m8 + i, px = ox + i * 8 + G.WX[k], py = oy + j * 8 + G.WY[k];
+        G.N1[k] = riverNoise(px, py, S[1], GEN.riverScale);
+        G.N2[k] = riverNoise(px + 400, py - 250, S[9], GEN.riverScale * 0.62);
+      }
+    }
+    return G;
+  }
+  const gridsSmall = waterGrids(8);       // enough for the chunk and a 1 tile ring
+  let gridsBig = null;                    // only built when the pond check needs to look further out
+
+  // Water map. It has a border of M tiles, so shore checks and the tiny-pond check
+  // give the same answer on both sides of a chunk edge.
+  const POND = Math.max(0, Math.min(10, GEN.minPond | 0));
+  const M = POND + 1;
+  const P = CHUNK + 2 * M;
+  const water = new Uint8Array(P * P), known = new Uint8Array(P * P);
+
+  // Is the tile (i, j) of the water map water? Worked out on demand and remembered.
+  function wat(i, j) {
+    const k = j * P + i;
+    if (known[k]) return water[k];
+    known[k] = 1;
+    const x = x0 + i - M, y = y0 + j - M, rx = x - x0, ry = y - y0;
+    const g = (rx >= -8 && rx <= 23 && ry >= -8 && ry <= 23) ? gridsSmall : (gridsBig || (gridsBig = waterGrids(16)));
+    const e = latAt(g.H, g.m4, g.ox, g.oy, 4, x, y);
+    let w = 0;
+    if (e < GEN.seaLevel) w = 1;
+    else {
+      const spring = latAt(g.S, g.m8, g.ox, g.oy, 8, x, y);
+      if (spring > 0) {
+        const near1 = Math.abs(latAt(g.N1, g.m8, g.ox, g.oy, 8, x, y) - 0.5) < 0.13;
+        const near2 = Math.abs(latAt(g.N2, g.m8, g.ox, g.oy, 8, x, y) - 0.5) < 0.13;
+        if (near1 || near2) {
+          w = riverHere(x, y, e,
+            latAt(g.WX, g.m8, g.ox, g.oy, 8, x, y), latAt(g.WY, g.m8, g.ox, g.oy, 8, x, y),
+            latAt(g.W, g.m8, g.ox, g.oy, 8, x, y), spring, near1, near2) ? 1 : 0;
+        }
+      }
+    }
+    water[k] = w;
+    return w;
+  }
+
+  // The chunk plus a 1 tile ring
+  const lo = M - 1, hi = M + CHUNK;
+  for (let j = lo; j <= hi; j++) for (let i = lo; i <= hi; i++) wat(i, j);
+
+  // Remove tiny ponds: any water body of POND tiles or fewer (touching corners count).
+  // A body that small always fits inside the border, so every chunk decides the same way.
+  if (POND > 0) {
+    const seen = new Uint8Array(P * P);        // 1 = being looked at, 2 = part of a big water body
+    for (let j = lo; j <= hi; j++) {
+      for (let i = lo; i <= hi; i++) {
+        const k0 = j * P + i;
+        if (!water[k0] || seen[k0]) continue;
+        const comp = [k0];
+        seen[k0] = 1;
+        let big = false;
+        for (let q = 0; q < comp.length && !big; q++) {
+          const ci = comp[q] % P, cj = (comp[q] / P) | 0;
+          for (let dj = -1; dj <= 1 && !big; dj++) {
+            for (let di = -1; di <= 1; di++) {
+              const ni = ci + di, nj = cj + dj;
+              if (ni < 0 || nj < 0 || ni >= P || nj >= P) continue;
+              if (!wat(ni, nj)) continue;
+              const nk = nj * P + ni;
+              if (seen[nk] === 2) { big = true; break; }
+              if (seen[nk]) continue;
+              seen[nk] = 1;
+              comp.push(nk);
+              if (comp.length > POND) { big = true; break; }
+            }
+          }
+        }
+        if (big) for (const c of comp) seen[c] = 2;
+        else for (const c of comp) water[c] = 0;
+      }
     }
   }
 
@@ -247,7 +309,7 @@ function buildChunk(cx, cy) {
   for (let j = 0; j < CHUNK; j++) {
     for (let i = 0; i < CHUNK; i++) {
       const x = x0 + i, y = y0 + j;
-      const k = (j + 1) * P + (i + 1);
+      const k = (j + M) * P + (i + M);
 
       if (x >= WORLD_TILES || y >= WORLD_TILES) { out[j * CHUNK + i] = "."; continue; }
       if (water[k]) { out[j * CHUNK + i] = "~"; continue; }
@@ -295,7 +357,7 @@ function buildChunk(cx, cy) {
   for (let a = 0; a < 80 && spots.length < want; a++) {
     const i = Math.floor(noiseHash(cx * 97 + a, cy, S[10] ^ 0x2545f491) * CHUNK);
     const j = Math.floor(noiseHash(cx, cy * 97 + a, S[10] ^ 0x68e31da4) * CHUNK);
-    const x = x0 + i, y = y0 + j, k = j * CHUNK + i, kp = (j + 1) * P + (i + 1);
+    const x = x0 + i, y = y0 + j, k = j * CHUNK + i, kp = (j + M) * P + (i + M);
     if (x >= WORLD_TILES || y >= WORLD_TILES) continue;
     if (out[k] !== ".") continue;                                // only on free grass
     if (water[kp - 1] || water[kp + 1] || water[kp - P] || water[kp + P]) continue;   // not on the shore
