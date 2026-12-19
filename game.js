@@ -66,6 +66,7 @@ function drawPlayer() {
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(sprite, col * fw, row * fh, fw, fh, dx, dy, Math.round(dw), SPRITE_H);
   ctx.imageSmoothingEnabled = false;
+  if (feetInWater()) drawWaterline(col * fw, row * fh, fw, fh, dx, dy, dw);
 }
 
 /* ================= INPUT ================= */
@@ -129,7 +130,8 @@ function blocked(x, y) {
   const pts = [[x - r, y - r], [x + r, y - r], [x - r, y + r], [x + r, y + r]];
   const hitTile = pts.some(([px, py]) => {
     const t = tileAt(Math.floor(px / TILE), Math.floor(py / TILE));
-    return t.solid && !t.sprite;          // trees are handled below
+    // trees are handled below; deep water blocks, shallow water can be walked in
+    return (t.solid && !t.sprite) || (t.water && isDeepWater(Math.floor(px / TILE), Math.floor(py / TILE)));
   });
   if (hitTile) return true;
 
@@ -375,7 +377,7 @@ function buildSmooth(test, ms, soft, sharp, cfg) {
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const t = TILES[getCh(c, r)];
-      if (t && test(t)) { rc.fillRect(c * ms, r * ms, ms, ms); any = true; }
+      if (t && test(t, c, r)) { rc.fillRect(c * ms, r * ms, ms, ms); any = true; }
     }
   }
   if (!any) return null;
@@ -448,42 +450,246 @@ function drawSmooth(sm, paint) {
   ctx.imageSmoothingEnabled = false;
 }
 
-/* ---------- Lake ---------- */
+/* ---------- Lake: shallow water (walkable) and deep water (blocked) ---------- */
 
-const waterTile = Object.values(TILES).find((t) => t.water);
+const WATER_SHALLOW = 2;   // how many tiles from the shore are shallow
+const WADE_MULT = 0.7;     // walking speed in shallow water (1 = normal)
+const WP = 3;              // one water "pixel" = 3 screen pixels (same chunky size as the grass tufts)
+const WTS = 64;            // size of one repeating water pattern, in water pixels
 
-// Shore colors. Soft and dark so the edge blends into the grass.
-const waterSm = buildSmooth((t) => t.water, 16, 0.35, 7, {
-  dark: [22, 82, 92],      // wet, darker ground just outside the water
-  darkStrength: 0.30,      // 0 = none, higher = darker
-  foam: [170, 220, 226],   // faint light line at the water's edge
-  foamStrength: 0.20,      // 0 = none, higher = brighter
-});
-
-// Draws the water picture over the whole screen, tiled and sliding slowly
-function waterTexture(size, driftX, driftY, alpha) {
-  lctx.globalAlpha = alpha;
-  const sx = ((((driftX - camera.x) % size) + size) % size) - size;
-  const sy = ((((driftY - camera.y) % size) + size) % size) - size;
-  for (let y = sy; y < VH; y += size) {
-    for (let x = sx; x < VW; x += size) {
-      if (waterTile && waterTile.ready) {
-        lctx.drawImage(waterTile.image, Math.round(x), Math.round(y), size, size);
-      } else {
-        lctx.fillStyle = waterTile ? waterTile.color : "#1c8fc4";
-        lctx.fillRect(x, y, size, size);
+// Depth of every water tile = distance to the nearest shore (1 = right at the shore).
+// Nothing to edit in the map: lakes get shallow edges and a deep middle by themselves.
+const WATER_COLS = MAP[0].length;
+const WATER_DEPTH = (() => {
+  const rows = MAP.length, d = new Uint8Array(rows * WATER_COLS);
+  const isW = (c, r) => { const t = TILES[getCh(c, r)]; return !!(t && t.water); };
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < WATER_COLS; c++) {
+      if (!isW(c, r)) continue;
+      let depth = WATER_SHALLOW + 2;
+      search:
+      for (let k = 1; k <= WATER_SHALLOW + 1; k++) {
+        for (let dy = -k; dy <= k; dy++) {
+          for (let dx = -k; dx <= k; dx++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== k) continue;
+            if (!isW(c + dx, r + dy)) { depth = k; break search; }
+          }
+        }
       }
+      d[r * WATER_COLS + c] = depth;
     }
   }
-  lctx.globalAlpha = 1;
+  return d;
+})();
+
+function waterDepth(c, r) {
+  if (c < 0 || r < 0 || c >= WATER_COLS || r >= MAP.length) return 0;
+  return WATER_DEPTH[r * WATER_COLS + c];
+}
+const isDeepWater = (c, r) => waterDepth(c, r) > WATER_SHALLOW;
+
+// True while the player's feet are in shallow water
+function feetInWater() {
+  return waterDepth(Math.floor(player.x / TILE), Math.floor((player.y + player.r) / TILE)) > 0;
+}
+
+// Soft shapes: whole lake, deep middle, and a band along the shore (for foam)
+const NO_EDGE = { dark: [0, 0, 0], darkStrength: 0, foamStrength: 0 };
+const waterSm = buildSmooth((t) => t.water, 16, 0.35, 12, {
+  dark: [44, 62, 36],      // wet, darker ground just outside the water
+  darkStrength: 0.30,      // 0 = none, higher = darker
+  foamStrength: 0,
+});
+const deepSm = buildSmooth((t, c, r) => isDeepWater(c, r), 16, 0.9, 2.4, NO_EDGE);
+const foamSm = buildSmooth((t, c, r) => waterDepth(c, r) === 1, 16, 0.45, 2.6, NO_EDGE);
+
+// ---- pixel patterns, drawn in code once (no picture needed) ----
+let wl = null, wlx = null, wd = null, wdx = null;   // two small working layers
+const wpat = {};
+
+function waterInit() {
+  const mkC = (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; };
+  wl = mkC(Math.ceil(VW / WP) + 2, Math.ceil(VH / WP) + 2); wlx = wl.getContext("2d");
+  wd = mkC(wl.width, wl.height); wdx = wd.getContext("2d");
+
+  let seed = 5;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
+  const tile = (draw) => { const c = mkC(WTS, WTS); draw(c.getContext("2d")); return c; };
+  // rectangle that wraps around the edges, so every pattern repeats seamlessly
+  const px = (g, x, y, w, h) => {
+    x = ((x % WTS) + WTS) % WTS; y = ((y % WTS) + WTS) % WTS;
+    for (const ox of [0, -WTS]) for (const oy of [0, -WTS]) g.fillRect(x + ox, y + oy, w, h);
+  };
+  // a short wave line with a little step in the middle
+  const dash = (g, x, y, len) => {
+    const a = Math.ceil(len * 0.55);
+    px(g, x, y, a, 1);
+    px(g, x + a, y + (rnd() < 0.5 ? -1 : 1), len - a, 1);
+  };
+
+  wpat.waveA = tile((g) => {
+    g.fillStyle = "rgba(18,92,132,0.5)";
+    for (let i = 0; i < 26; i++) dash(g, ri(0, 63), ri(0, 63), ri(5, 11));
+    g.fillStyle = "rgba(228,253,247,0.85)";
+    for (let i = 0; i < 24; i++) dash(g, ri(0, 63), ri(0, 63), ri(3, 8));
+  });
+  wpat.waveB = tile((g) => {
+    g.fillStyle = "rgba(18,92,132,0.4)";
+    for (let i = 0; i < 12; i++) dash(g, ri(0, 63), ri(0, 63), ri(5, 10));
+    g.fillStyle = "rgba(228,253,247,0.7)";
+    for (let i = 0; i < 14; i++) dash(g, ri(0, 63), ri(0, 63), ri(3, 7));
+  });
+  // light that wobbles on the bottom of the shallow water
+  wpat.caustic = tile((g) => {
+    const im = g.createImageData(WTS, WTS);
+    for (let y = 0; y < WTS; y++) {
+      for (let x = 0; x < WTS; x++) {
+        const u = x / WTS * 2 * Math.PI, v = y / WTS * 2 * Math.PI;
+        const k = Math.abs(Math.sin(2 * u + 1.6 * Math.sin(v)) + Math.sin(2 * v + 1.6 * Math.sin(u + 1)));
+        if (k < 0.22) {
+          const i = (y * WTS + x) * 4;
+          im.data[i] = 215; im.data[i + 1] = 255; im.data[i + 2] = 245; im.data[i + 3] = k < 0.1 ? 200 : 110;
+        }
+      }
+    }
+    g.putImageData(im, 0, 0);
+  });
+  // three frames of twinkling glints
+  wpat.sparkle = [0, 1, 2].map(() => tile((g) => {
+    for (let i = 0; i < 20; i++) {
+      const x = ri(0, 63), y = ri(0, 63);
+      g.fillStyle = "#fff";
+      px(g, x, y, 1, 1);
+      if (rnd() < 0.35) {
+        g.fillStyle = "rgba(255,255,255,0.55)";
+        px(g, x - 1, y, 1, 1); px(g, x + 1, y, 1, 1); px(g, x, y - 1, 1, 1); px(g, x, y + 1, 1, 1);
+      }
+    }
+  }));
+  wpat.foam = tile((g) => {
+    for (let i = 0; i < 26; i++) {
+      const x = ri(0, 63), y = ri(0, 63), len = ri(4, 10);
+      g.fillStyle = "rgba(255,255,255,0.9)"; px(g, x, y, len, 1);
+      g.fillStyle = "rgba(255,255,255,0.45)"; px(g, x + 1, y + 1, len - 2, 1);
+    }
+  });
+  // pebbles and sand on the bottom of the shallow water
+  wpat.pebble = tile((g) => {
+    g.fillStyle = "rgba(222,212,160,0.5)";
+    for (let i = 0; i < 16; i++) px(g, ri(0, 63), ri(0, 63), ri(2, 3), 2);
+    g.fillStyle = "rgba(52,118,112,0.45)";
+    for (let i = 0; i < 12; i++) px(g, ri(0, 63), ri(0, 63), 2, 2);
+  });
+}
+
+// Fills the layer with a repeating pattern that is fixed to the world (plus a drift)
+function wTile(g, img, ox, oy, alpha) {
+  g.globalAlpha = alpha;
+  const sx = -(((ox % WTS) + WTS) % WTS), sy = -(((oy % WTS) + WTS) % WTS);
+  for (let y = sy; y < wl.height; y += WTS) {
+    for (let x = sx; x < wl.width; x += WTS) g.drawImage(img, x, y);
+  }
+  g.globalAlpha = 1;
+}
+
+// Keeps only the part of g that is inside a soft shape
+function wMask(g, sm, X0, Y0) {
+  const k = sm.ms / TILE;
+  g.globalCompositeOperation = "destination-in";
+  g.imageSmoothingEnabled = true;
+  g.drawImage(sm.shape, X0 * WP * k, Y0 * WP * k, wl.width * WP * k, wl.height * WP * k,
+    0, 0, wl.width, wl.height);
+  g.globalCompositeOperation = "source-over";
+  g.imageSmoothingEnabled = false;
+}
+
+// If the water code ever fails, the game keeps running (just without water drawing)
+let waterBroken = false;
+function waterSafe(t) {
+  if (waterBroken) return;
+  try { drawWater(t); } catch (e) { waterBroken = true; console.error("water disabled:", e); }
 }
 
 function drawWater(t) {
   if (!waterSm) return;
-  drawSmooth(waterSm, () => {
-    waterTexture(200,  t * 0.012,  t * 0.007, 1);
-    waterTexture(280, -t * 0.009,  t * 0.011, 0.4);
-  });
+  if (!wl) waterInit();
+  const X0 = Math.floor(camera.x / WP), Y0 = Math.floor(camera.y / WP);
+  const g = wlx, W = wl.width, H = wl.height;
+  g.globalCompositeOperation = "source-over";
+  g.imageSmoothingEnabled = false;
+
+  // 1) Shallow water: light turquoise, sandy bottom, wobbling light
+  g.fillStyle = "#72d3c6";
+  g.fillRect(0, 0, W, H);
+  wTile(g, wpat.pebble, X0, Y0, 1);
+  wTile(g, wpat.caustic, X0 + ((t * 0.004) | 0), Y0 + ((t * 0.003) | 0), 0.30);
+  wTile(g, wpat.caustic, X0 - ((t * 0.003) | 0) + 21, Y0 - ((t * 0.002) | 0) + 13, 0.20);
+
+  // 2) Deep water: darker blue, fades in smoothly from the shallow part
+  if (deepSm) {
+    wdx.globalCompositeOperation = "source-over";
+    wdx.clearRect(0, 0, W, H);
+    wdx.fillStyle = "#1b6598";
+    wdx.fillRect(0, 0, W, H);
+    wTile(wdx, wpat.waveB, X0 + 17 - ((t * 0.003) | 0), Y0 + 9, 0.35);
+    wMask(wdx, deepSm, X0, Y0);
+    g.drawImage(wd, 0, 0);
+  }
+
+  // 3) Moving waves (two layers drifting in different directions)
+  wTile(g, wpat.waveA, X0 + ((t * 0.006) | 0), Y0 + ((t * 0.0015) | 0), 1);
+  wTile(g, wpat.waveB, X0 - ((t * 0.004) | 0), Y0 + ((t * 0.002) | 0), 0.8);
+
+  // 4) Foam along the shore that washes in and out
+  if (foamSm) {
+    wdx.globalCompositeOperation = "source-over";
+    wdx.clearRect(0, 0, W, H);
+    wTile(wdx, wpat.foam, X0 + Math.round(Math.sin(t / 1100) * 4), Y0 + ((t * 0.002) | 0), 1);
+    wMask(wdx, foamSm, X0, Y0);
+    g.globalAlpha = 0.45 + 0.35 * Math.sin(t / 800);
+    g.drawImage(wd, 0, 0);
+    g.globalAlpha = 1;
+  }
+
+  // 5) Twinkling glints
+  wTile(g, wpat.sparkle[Math.floor(t / 260) % 3], X0 + ((t * 0.002) | 0), Y0, 0.9);
+
+  // 6) Cut to the lake shape and draw it chunky (nearest-neighbour), then the soft wet-ground edge
+  wMask(g, waterSm, X0, Y0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(wl, Math.round(X0 * WP - camera.x), Math.round(Y0 * WP - camera.y), W * WP, H * WP);
+
+  const sx = (camera.x / TILE) * waterSm.ms, sy = (camera.y / TILE) * waterSm.ms;
+  const sw = (VW / TILE) * waterSm.ms, sh = (VH / TILE) * waterSm.ms;
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(waterSm.edge, sx, sy, sw, sh, 0, 0, VW, VH);
+  ctx.imageSmoothingEnabled = false;
+}
+
+// The lower part of the player looks under water while wading
+let wlineC = null;
+function drawWaterline(sx, sy, fw, fh, dx, dy, dw) {
+  const srcH = Math.round(fh * 0.2), dstH = Math.round(SPRITE_H * 0.2);
+  if (!wlineC) wlineC = document.createElement("canvas");
+  wlineC.width = fw; wlineC.height = srcH;
+  const g = wlineC.getContext("2d");
+  g.drawImage(sprite, sx, sy + fh - srcH, fw, srcH, 0, 0, fw, srcH);
+  g.globalCompositeOperation = "source-atop";
+  g.fillStyle = "rgba(96,196,200,0.6)";
+  g.fillRect(0, 0, fw, srcH);
+  const top = dy + SPRITE_H - dstH;
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(wlineC, dx, top, Math.round(dw), dstH);
+  ctx.imageSmoothingEnabled = false;
+
+  // little foam lines lapping at the legs
+  const tm = performance.now();
+  ctx.fillStyle = "rgba(235,255,250,0.75)";
+  for (let i = 0; i < 3; i++) {
+    const x = dx + dw * 0.5 - 18 + i * 13 + Math.sin(tm / 300 + i * 2) * 4;
+    ctx.fillRect(Math.round(x), top + 2 + (i % 2) * 3, 10 + ((i * 7) % 6), 2);
+  }
 }
 
 /* ================= OBJECTS (bushes, trees) + PLAYER ================= */
@@ -638,7 +844,7 @@ showHome();
 /* ================= GAME ================= */
 
 function update() {
-  const sp = player.speed * (keys.run ? RUN_MULT : 1);
+  const sp = player.speed * (keys.run ? RUN_MULT : 1) * (feetInWater() ? WADE_MULT : 1);
 
   let dx = 0, dy = 0;
   if (keys.left) dx -= sp;
@@ -701,7 +907,7 @@ function draw(t) {
 
   // 2) Grass patches, blades and flowers, then water (smooth shape)
   fxSafe(fxTerrain, t);
-  if (anyWater) drawWater(t);
+  if (anyWater) waterSafe(t);
 
   // 3) Footprints, shadows and dust on the ground, then pickups
   fxSafe(fxGround);
@@ -810,8 +1016,17 @@ function fxReset() {
   fxCompute();
 }
 
+let fxIdleRipple = 0;
+
 function fxUpdate(dt) {
   gameTime = (gameTime + dt) % CYCLE_MS;
+
+  // Standing in water: a slow ripple now and then
+  fxIdleRipple -= dt;
+  if (fxIdleRipple <= 0 && !player.moving && feetInWater()) {
+    fxIdleRipple = 1200;
+    fxPrints.push({ ring: true, x: player.x, y: player.y + player.r - 4, age: 0, life: 1100 });
+  }
   fxCompute();
 
   const ph = gameTime < DAY_MS ? "day" : "night";
@@ -826,6 +1041,7 @@ function fxUpdate(dt) {
       const p = list[i];
       p.age += dt;
       if (p.age >= p.life) { list.splice(i, 1); continue; }
+      if (p.g) p.vy += p.g * dt / 16;
       if (p.vx !== undefined) { p.x += p.vx * dt / 16; p.y += p.vy * dt / 16; }
     }
   }
@@ -841,6 +1057,19 @@ function fxStep(moved) {
 
   const vert = player.dir === "up" || player.dir === "down";
   const feetY = player.y + player.r;
+
+  // In water: ripple rings and splashes instead of footprints and dust
+  if (feetInWater()) {
+    fxPrints.push({ ring: true, x: player.x, y: feetY - 4, age: 0, life: 900 });
+    for (let i = 0; i < (keys.run ? 5 : 3); i++) {
+      fxParts.push({
+        drop: true, x: player.x + fxRnd(-14, 14), y: feetY - 4,
+        vx: fxRnd(-0.6, 0.6), vy: -fxRnd(1.2, 2.0), g: 0.12, age: 0, life: fxRnd(380, 520),
+      });
+    }
+    return;
+  }
+
   fxPrints.push({
     x: player.x + (vert ? fxStepSide * 9 : 0),
     y: feetY - 6 + (vert ? 0 : fxStepSide * 5),
@@ -893,6 +1122,15 @@ function fxGround() {
 
   // Footprints
   for (const p of fxPrints) {
+    if (p.ring) {
+      const u = p.age / p.life, rx = 6 + 24 * u;
+      ctx.strokeStyle = "rgba(235,255,250," + (0.6 * (1 - u)).toFixed(3) + ")";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(p.x - camera.x, p.y - camera.y, rx, rx * 0.45, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      continue;
+    }
     const a = 0.22 * (1 - p.age / p.life);
     ctx.fillStyle = "rgba(12,36,10," + a.toFixed(3) + ")";
     ctx.beginPath();
@@ -943,8 +1181,10 @@ function fxGround() {
 
   // Player
   const px = player.x - camera.x, feet = player.y + player.r - camera.y;
-  fxBlob(px + S * L * 10, feet - 3, 26 + 6 * L, 10, A * 1.8);
-  fxBlob(px + S * L * 4, feet - 3, 15, 5.5, A * 1.5);
+  if (!feetInWater()) {
+    fxBlob(px + S * L * 10, feet - 3, 26 + 6 * L, 10, A * 1.8);
+    fxBlob(px + S * L * 4, feet - 3, 15, 5.5, A * 1.5);
+  }
 
   ctx.imageSmoothingEnabled = false;
   ctx.globalAlpha = 1;
@@ -952,6 +1192,11 @@ function fxGround() {
   // Dust (under the player, flat and low)
   for (const p of fxParts) {
     const u = p.age / p.life;
+    if (p.drop) {
+      ctx.fillStyle = "rgba(215,245,255," + (0.9 * (1 - u)).toFixed(3) + ")";
+      ctx.fillRect(Math.round(p.x - camera.x), Math.round(p.y - camera.y), 3, 3);
+      continue;
+    }
     const s = p.s * (1 + u * 1.2);
     ctx.fillStyle = "rgba(218,222,176," + (0.4 * (1 - u)).toFixed(3) + ")";
     ctx.beginPath();
