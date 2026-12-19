@@ -151,13 +151,19 @@ function tileAt(col, row) {
 
 // Trees only block their trunk (small box at the bottom of the tile),
 // not the whole tile. Change these numbers to resize it.
-const TRUNK_HALF_W = 16;    // half width of the trunk box
-const TRUNK_TOP = 52;       // trunk box starts this far down the tile
+const TRUNK_HALF_W = 12;    // half width of the trunk box
+const TRUNK_TOP = 56;       // trunk box starts this far down the tile
 const TRUNK_BOTTOM = 92;    // and ends here
 
+// Only the player's FEET block (a small box), not the whole body. That lets you slip
+// between trunks and rocks and walk close to them. Bigger numbers = harder to fit through gaps.
+const COL_HALF_W = 15;      // half width of the feet box
+const COL_TOP = 12;         // the box starts this far below player.y ...
+const COL_BOTTOM = 34;      // ... and ends here (the sprite's feet are at player.y + 34)
+
 function blocked(x, y) {
-  const r = player.r;
-  const pts = [[x - r, y - r], [x + r, y - r], [x - r, y + r], [x + r, y + r]];
+  const L = x - COL_HALF_W, R = x + COL_HALF_W, T = y + COL_TOP, B = y + COL_BOTTOM;
+  const pts = [[L, T], [R, T], [L, B], [R, B]];
   const hitTile = pts.some(([px, py]) => {
     const t = tileAt(Math.floor(px / TILE), Math.floor(py / TILE));
     // trees are handled below; deep water blocks, shallow water can be walked in
@@ -165,9 +171,9 @@ function blocked(x, y) {
   });
   if (hitTile) return true;
 
-  // Trunk boxes of nearby trees (box-to-box check)
-  const c0 = Math.floor((x - r) / TILE) - 1, c1 = Math.floor((x + r) / TILE) + 1;
-  const r0 = Math.floor((y - r) / TILE) - 1, r1 = Math.floor((y + r) / TILE) + 1;
+  // Trunk and rock boxes of nearby trees / rocks (box-to-box check)
+  const c0 = Math.floor(L / TILE) - 1, c1 = Math.floor(R / TILE) + 1;
+  const r0 = Math.floor(T / TILE) - 1, r1 = Math.floor(B / TILE) + 1;
   for (let row = r0; row <= r1; row++) {
     for (let col = c0; col <= c1; col++) {
       const t = tileAt(col, row);
@@ -177,14 +183,14 @@ function blocked(x, y) {
       let left = cx - TRUNK_HALF_W, right = cx + TRUNK_HALF_W;
       let top = row * TILE + TRUNK_TOP + off.y, bottom = row * TILE + TRUNK_BOTTOM + off.y;
       if (t.sprite === "rock") {
-        // rocks block as wide as they look (small ones are small, big ones are big)
+        // rocks block about as wide as their base looks (small ones are small, big ones are big)
         const sp = SPRITES.rock, k = sizeFactor(sp, col, row);
         const w = sp.ready ? sp.fw * k : 50, h = sp.ready ? sp.fh * k : 40;
         const base = objectBaseY(row, col);
-        left = cx - w * 0.36; right = cx + w * 0.36;
-        top = base - h * 0.40; bottom = base;
+        left = cx - w * 0.30; right = cx + w * 0.30;
+        top = base - h * 0.32; bottom = base;
       }
-      if (x + r > left && x - r < right && y + r > top && y - r < bottom) return true;
+      if (R > left && L < right && B > top && T < bottom) return true;
     }
   }
   return false;
@@ -320,10 +326,8 @@ const CRAFTED = {
 // Crafting recipes. Put the ingredients in any spot of the 2 x 2 grid.
 // Add your own lines here:  { out: "item", n: how many you get, in: ["a", "b"] }
 const RECIPES = [
-  { out: "rope",  n: 1, in: ["fiber", "fiber"] },
-  { out: "torch", n: 2, in: ["stick", "fiber"] },
-  { out: "axe",   n: 1, in: ["stick", "rock", "fiber"] },
-  { out: "jam",   n: 1, in: ["berry", "berry"] },
+  { out: "rope", n: 1, in: ["fiber", "fiber"] },
+  { out: "axe",  n: 1, in: ["stick", "rock", "fiber"] },
 ];
 
 let slots = new Array(SLOT_COUNT).fill(null);   // each slot: null or { kind, count }
@@ -1306,8 +1310,15 @@ function update() {
 
   const oldX = player.x, oldY = player.y;
 
-  if (!blocked(player.x + dx, player.y)) player.x += dx;
-  if (!blocked(player.x, player.y + dy)) player.y += dy;
+  if (blocked(player.x, player.y)) {
+    // Trapped inside a tree or rock (for example an old save): walk out freely
+    player.x += dx; player.y += dy;
+  } else {
+    if (!blocked(player.x + dx, player.y)) player.x += dx;
+    if (!blocked(player.x, player.y + dy)) player.y += dy;
+  }
+  player.x = Math.max(0, Math.min(world.w, player.x));
+  player.y = Math.max(0, Math.min(world.h, player.y));
 
   // Which way to face (follows the buttons, even when pushing a wall)
   if (dx !== 0 && dy !== 0) {
