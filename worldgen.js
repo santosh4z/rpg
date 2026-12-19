@@ -30,8 +30,8 @@ const GEN = {
   rockChance: 0.42,      // rock chance inside rocky areas (about 10% of all land overall)
   rockScale: 38,         // size of the rocky areas
   forestScale: 70,       // bigger = bigger forests
-  treeBase: 0.035,       // tree chance on open grass
-  treeForest: 0.32,      // extra tree chance inside forests
+  treeBase: 0.027,       // tree chance on open grass
+  treeForest: 0.24,      // extra tree chance inside forests
   bushBase: 0.022,       // bush chance on open grass
   bushForest: 0.04,      // extra bush chance in forests
   bushShore: 0.12,       // bush (reeds) chance next to water
