@@ -145,8 +145,16 @@ function blocked(x, y) {
       if (!(t.solid && t.sprite)) continue;
       const off = treeOffset(col, row);
       const cx = (col + 0.5) * TILE + off.x;
-      const left = cx - TRUNK_HALF_W, right = cx + TRUNK_HALF_W;
-      const top = row * TILE + TRUNK_TOP + off.y, bottom = row * TILE + TRUNK_BOTTOM + off.y;
+      let left = cx - TRUNK_HALF_W, right = cx + TRUNK_HALF_W;
+      let top = row * TILE + TRUNK_TOP + off.y, bottom = row * TILE + TRUNK_BOTTOM + off.y;
+      if (t.sprite === "rock") {
+        // rocks block as wide as they look (small ones are small, big ones are big)
+        const sp = SPRITES.rock, k = sizeFactor(sp, col, row);
+        const w = sp.ready ? sp.fw * k : 50, h = sp.ready ? sp.fh * k : 40;
+        const base = objectBaseY(row, col);
+        left = cx - w * 0.36; right = cx + w * 0.36;
+        top = base - h * 0.40; bottom = base;
+      }
       if (x + r > left && x - r < right && y + r > top && y - r < bottom) return true;
     }
   }
