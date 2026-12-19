@@ -53,6 +53,7 @@ for (let i = 0; i < MAP.length; i++) MAP[i] = MAP[i].replace(/,/g, ".");
 const TILES = {
   "#": { name: "Bush",  color: "#2f7d32", solid: false, under: ".", sprite: "bush" },
   "T": { name: "Tree",  color: "#0d4d18", solid: true,  under: ".", sprite: "tree" },
+  "R": { name: "Rock",  color: "#8a8579", solid: true,  under: ".", sprite: "rock" },
   ".": { name: "Grass", color: "#2e7d32", solid: false, file: "grass.png", rotate: true },
   "~": { name: "Water", color: "#1c8fc4", solid: false, file: "water.png", under: ".", water: true },  // shallow edge is walkable, deep middle is blocked in game.js
 };
@@ -80,6 +81,13 @@ const SPRITES = {
     file: "trees.png", frames: 5,
     scale: 1.35, sizeMin: 1, sizeMax: 1,
     use: [0, 1, 2, 3, 4],
+  },
+  // Big rocks: 4 pictures. Every rock gets its own random size (45% to 125%)
+  // and its own random spot inside its tile (see objectOffset below).
+  rock: {
+    file: "bigrocks.png", frames: 4,
+    scale: 0.5, sizeMin: 0.45, sizeMax: 1.25,
+    use: [0, 1, 2, 3],
   },
 };
 
@@ -200,13 +208,25 @@ function objectBaseY(row, col) {
   return (row + 1) * TILE - 6 + treeOffset(col, row).y;
 }
 
-// Trees sit in one of the 4 corners of their tile (random but fixed per tile)
+// Trees sit in one of the 4 corners of their tile (random but fixed per tile).
+// Rocks sit anywhere inside their tile (random but fixed per tile).
 const TREE_OFF_X = 24, TREE_OFF_Y = 16;
+const ROCK_OFF_X = 36, ROCK_OFF_Y = 26;     // how far a rock can move from the tile centre
 function treeOffset(col, row) {
+  if (col === undefined) return { x: 0, y: 0 };
   const ch = (typeof getCh === "function") ? getCh(col, row) : (MAP[row] || "")[col];   // game: chunk world, editor: MAP
-  if (col === undefined || ch !== "T") return { x: 0, y: 0 };
-  const h = hash(col * 13 + 7, row * 29 + 3);
-  return { x: (h & 1) ? TREE_OFF_X : -TREE_OFF_X, y: (h & 2) ? TREE_OFF_Y : -TREE_OFF_Y };
+  if (ch === "T") {
+    const h = hash(col * 13 + 7, row * 29 + 3);
+    return { x: (h & 1) ? TREE_OFF_X : -TREE_OFF_X, y: (h & 2) ? TREE_OFF_Y : -TREE_OFF_Y };
+  }
+  if (ch === "R") {
+    const h = hash(col * 19 + 11, row * 31 + 5);
+    return {
+      x: (((h & 0xff) / 255) * 2 - 1) * ROCK_OFF_X,
+      y: ((((h >>> 8) & 0xff) / 255) * 2 - 1) * ROCK_OFF_Y,
+    };
+  }
+  return { x: 0, y: 0 };
 }
 
 // Draws a standing object (bush or tree) on its tile
@@ -227,7 +247,7 @@ function drawObject(g, tile, col, row, camX, camY) {
   const dw = sp.fw * k, dh = sp.fh * k;
   // Gentle wind sway: the sprite leans a little around its base
   const sway = Math.sin(performance.now() / 900 + col * 1.7 + row * 0.9) *
-    (tile.sprite === "tree" ? 0.012 : 0.02);
+    (tile.sprite === "tree" ? 0.012 : tile.sprite === "rock" ? 0 : 0.02);
   g.imageSmoothingEnabled = true;
   g.save();
   g.translate(Math.round(cx), Math.round(base));
