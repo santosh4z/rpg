@@ -203,7 +203,8 @@ function objectBaseY(row, col) {
 // Trees sit in one of the 4 corners of their tile (random but fixed per tile)
 const TREE_OFF_X = 24, TREE_OFF_Y = 16;
 function treeOffset(col, row) {
-  if (col === undefined || (MAP[row] || "")[col] !== "T") return { x: 0, y: 0 };
+  const ch = (typeof getCh === "function") ? getCh(col, row) : (MAP[row] || "")[col];   // game: chunk world, editor: MAP
+  if (col === undefined || ch !== "T") return { x: 0, y: 0 };
   const h = hash(col * 13 + 7, row * 29 + 3);
   return { x: (h & 1) ? TREE_OFF_X : -TREE_OFF_X, y: (h & 2) ? TREE_OFF_Y : -TREE_OFF_Y };
 }
