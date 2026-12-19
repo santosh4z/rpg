@@ -27,13 +27,14 @@ const GEN = {
   springLow: 0.42,       // rivers only exist where a slow noise is above this (higher = fewer rivers)
   springHigh: 0.56,
   mouthWiden: 1.7,       // rivers get wider where they reach a lake or the sea
-  rockChance: 0.42,      // rock chance inside rocky areas (about 10% of all land overall)
+  rocksMin: 1,           // big rocks per chunk (16 x 16 tiles): at least this many...
+  rocksMax: 3,           // ...and at most this many (rocky areas lean toward the max)
   rockScale: 38,         // size of the rocky areas
   forestScale: 70,       // bigger = bigger forests
-  treeBase: 0.027,       // tree chance on open grass
-  treeForest: 0.24,      // extra tree chance inside forests
-  bushBase: 0.022,       // bush chance on open grass
-  bushForest: 0.04,      // extra bush chance in forests
+  treeBase: 0.047,       // tree chance on open grass (was 0.027, +2%)
+  treeForest: 0.26,      // extra tree chance inside forests (was 0.24, +2%)
+  bushBase: 0.042,       // bush chance on open grass (was 0.022, +2%)
+  bushForest: 0.06,      // extra bush chance in forests (was 0.04, +2%)
   bushShore: 0.12,       // bush (reeds) chance next to water
   edgeOcean: 0.86,       // where the ocean starts at the world edge (0..1)
   spawnClear: 3,         // tiles around the spawn point kept free
@@ -260,21 +261,14 @@ function buildChunk(cx, cy) {
       const clump = 0.45 + latAt(gC, 10, x0 - 2, y0 - 2, 2, x, y) * 1.1;
       const roll = noiseHash(x, y, S[5]);
 
-      // Rocky areas: big patches where rocks are common (less in thick forest)
-      const rocky = latAt(gR, n4, o4x, o4y, 4, x, y);
-      const rockChance = GEN.rockChance * rocky * (1 - 0.6 * forest) + 0.035;
-      const roll2 = noiseHash(x, y, S[10] ^ 0x5bd1e995);
-
       let ch = ".";
       if (nearWater) {
         if (roll < GEN.bushShore) ch = "#";
-        else if (roll2 < rockChance * 0.5) ch = "R";       // a few rocks on the shore
       } else {
         const treeChance = (GEN.treeBase + GEN.treeForest * forest) * clump;
         const bushChance = (GEN.bushBase + GEN.bushForest * forest) * clump;
         if (roll < treeChance) ch = "T";
         else if (roll < treeChance + bushChance) ch = "#";
-        else if (roll2 < rockChance) ch = "R";
       }
       out[j * CHUNK + i] = ch;
     }
@@ -290,6 +284,25 @@ function buildChunk(cx, cy) {
         }
       }
     }
+  }
+  // Big rocks: every chunk gets GEN.rocksMin to GEN.rocksMax of them (1 to 3).
+  // Rockier areas lean toward 3. Same seed = same rocks every time.
+  const rockyHere = latAt(gR, n4, o4x, o4y, 4, x0 + CHUNK / 2, y0 + CHUNK / 2);
+  const span = GEN.rocksMax - GEN.rocksMin;
+  const t = noiseHash(cx, cy, S[10] ^ 0x1234567) * 0.7 + rockyHere * 0.3;       // 0..1
+  const want = GEN.rocksMin + Math.min(span, Math.floor(t * (span + 1)));
+  const spots = [];
+  for (let a = 0; a < 80 && spots.length < want; a++) {
+    const i = Math.floor(noiseHash(cx * 97 + a, cy, S[10] ^ 0x2545f491) * CHUNK);
+    const j = Math.floor(noiseHash(cx, cy * 97 + a, S[10] ^ 0x68e31da4) * CHUNK);
+    const x = x0 + i, y = y0 + j, k = j * CHUNK + i, kp = (j + 1) * P + (i + 1);
+    if (x >= WORLD_TILES || y >= WORLD_TILES) continue;
+    if (out[k] !== ".") continue;                                // only on free grass
+    if (water[kp - 1] || water[kp + 1] || water[kp - P] || water[kp + P]) continue;   // not on the shore
+    if (sp && Math.abs(x - sp.c) <= GEN.spawnClear + 1 && Math.abs(y - sp.r) <= GEN.spawnClear + 1) continue;
+    if (spots.some((q) => Math.abs(q[0] - i) < 3 && Math.abs(q[1] - j) < 3)) continue;   // keep rocks apart
+    out[k] = "R";
+    spots.push([i, j]);
   }
   return out.join("");
 }
