@@ -5,7 +5,7 @@ ctx.imageSmoothingEnabled = false; // keeps pixel art sharp
 // View size. Bigger numbers = more zoomed out.
 // 1200 x 900 shows 12 x 9 tiles. Keep the 4:3 ratio.
 const VW = 1200, VH = 900;
-const world = { w: MAP[0].length * TILE, h: MAP.length * TILE };
+const world = { w: WORLD_TILES * TILE, h: WORLD_TILES * TILE };   // 1000 x 1000 tiles (worldgen.js)
 
 const RUN_MULT = 1.4;   // speed while B is held (1.4 = 40% faster)
 
@@ -77,6 +77,7 @@ const keyMap = {
 };
 
 window.addEventListener("keydown", (e) => {
+  if (e.target && e.target.tagName === "INPUT") return;   // typing the seed
   if (keyMap[e.key]) { keys[keyMap[e.key]] = true; e.preventDefault(); }
   if (e.key === "x" || e.key === "Shift") keys.run = true;                 // B
   if ((e.key === "z" || e.key === "Enter" || e.key === " ") && !e.repeat) { // A
@@ -85,6 +86,7 @@ window.addEventListener("keydown", (e) => {
   }
 });
 window.addEventListener("keyup", (e) => {
+  if (e.target && e.target.tagName === "INPUT") return;
   if (keyMap[e.key]) keys[keyMap[e.key]] = false;
   if (e.key === "x" || e.key === "Shift") keys.run = false;
 });
@@ -109,8 +111,7 @@ function bindButton(id, onDown, onUp) {
 bindButton("btnB", () => { keys.run = true; }, () => { keys.run = false; });
 bindButton("btnA", () => { interact(); });
 
-// Letter at a map position (undefined outside the map)
-const getCh = (c, r) => (MAP[r] || "")[c];
+// getCh(col, row) = the letter at a tile. It lives in worldgen.js (chunk based, made from the seed).
 
 // Outside the map = blocked, so you can never walk off the edge
 const OUTSIDE = { name: "", color: "#000", solid: true };
@@ -359,14 +360,25 @@ function smooth01(x) {
   return x * x * (3 - 2 * x);
 }
 
-// Turns all tiles that pass test(tile) into one smooth shape.
+// Smooth shapes (the lake edge) can not be made for a 1000 x 1000 world at once.
+// So they are built for a WINDOW of 3 x 3 chunks around the camera, and built
+// again when the camera moves into another chunk (see ensureSmooth below).
 //   ms    = mask pixels per tile (higher = sharper, more memory)
 //   soft  = how round the edge is (in tiles)
 //   sharp = how crisp the edge is
 //   cfg   = soft shading next to the edge (dark) and a faint line (foam)
+const SM_PAD = 2;    // extra tiles around the window, so the blur is right at its border
+
 function buildSmooth(test, ms, soft, sharp, cfg) {
-  const cols = MAP[0].length, rows = MAP.length;
-  const W = cols * ms, H = rows * ms;
+  return { test, ms, soft, sharp, cfg, shape: null, edge: null, ox: 0, oy: 0 };
+}
+
+function rebuildSmooth(sm, ccx, ccy) {
+  const ms = sm.ms, cfg = sm.cfg, soft = sm.soft, sharp = sm.sharp;
+  const size = CHUNK * 3 + SM_PAD * 2;                 // window size in tiles
+  const ox = (ccx - 1) * CHUNK - SM_PAD, oy = (ccy - 1) * CHUNK - SM_PAD;
+  const W = size * ms, H = size * ms;
+  sm.ox = ox; sm.oy = oy; sm.shape = null; sm.edge = null;
 
   // 1) Draw every matching tile as a white square
   const raw = document.createElement("canvas");
@@ -374,13 +386,13 @@ function buildSmooth(test, ms, soft, sharp, cfg) {
   const rc = raw.getContext("2d");
   rc.fillStyle = "#fff";
   let any = false;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const t = TILES[getCh(c, r)];
-      if (t && test(t, c, r)) { rc.fillRect(c * ms, r * ms, ms, ms); any = true; }
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      const t = TILES[getCh(ox + c, oy + r)];
+      if (t && sm.test(t, ox + c, oy + r)) { rc.fillRect(c * ms, r * ms, ms, ms); any = true; }
     }
   }
-  if (!any) return null;
+  if (!any) return;
 
   // 2) Blur it: sharp square corners become smooth curves
   const blur = document.createElement("canvas");
@@ -426,28 +438,20 @@ function buildSmooth(test, ms, soft, sharp, cfg) {
   edge.width = W; edge.height = H;
   edge.getContext("2d").putImageData(edgeImg, 0, 0);
 
-  return { ms, shape, edge };
+  sm.shape = shape;
+  sm.edge = edge;
 }
 
-// Paints something on the layer, keeps only the smooth shape, then puts it
-// on the screen with its soft edge on top.
-function drawSmooth(sm, paint) {
-  const sx = (camera.x / TILE) * sm.ms, sy = (camera.y / TILE) * sm.ms;
-  const sw = (VW / TILE) * sm.ms,       sh = (VH / TILE) * sm.ms;
-
-  lctx.globalCompositeOperation = "source-over";
-  lctx.clearRect(0, 0, VW, VH);
-  paint();
-
-  lctx.globalCompositeOperation = "destination-in";
-  lctx.imageSmoothingEnabled = true;
-  lctx.drawImage(sm.shape, sx, sy, sw, sh, 0, 0, VW, VH);
-  lctx.globalCompositeOperation = "source-over";
-
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(layer, 0, 0);
-  ctx.drawImage(sm.edge, sx, sy, sw, sh, 0, 0, VW, VH);
-  ctx.imageSmoothingEnabled = false;
+// Rebuilds the smooth shapes when the camera is over another chunk
+let smCx = -999, smCy = -999;
+function resetSmooth() { smCx = -999; smCy = -999; }
+function ensureSmooth() {
+  const ccx = Math.floor((camera.x + VW / 2) / TILE / CHUNK);
+  const ccy = Math.floor((camera.y + VH / 2) / TILE / CHUNK);
+  if (ccx === smCx && ccy === smCy) return;
+  smCx = ccx; smCy = ccy;
+  rebuildSmooth(waterSm, ccx, ccy);
+  rebuildSmooth(foamSm, ccx, ccy);
 }
 
 /* ---------- Lake: deep water in the middle, a thin shallow outline you can wade in ---------- */
@@ -458,49 +462,25 @@ const WP = 3;                      // one water "pixel" = 3 screen pixels (same 
 const WTS = 64;                    // size of the repeating wave patterns, in water pixels
 const WTM = 128;                   // size of the repeating colour patches, in water pixels
 
-const WATER_COLS = MAP[0].length;
 const isWaterTile = (c, r) => { const t = TILES[getCh(c, r)]; return !!(t && t.water); };
-
-// Distance from every water tile to the nearest shore (1 = right at the shore)
-const WATER_DEPTH = (() => {
-  const rows = MAP.length, d = new Uint8Array(rows * WATER_COLS);
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < WATER_COLS; c++) {
-      if (!isWaterTile(c, r)) continue;
-      let depth = 2;
-      search:
-      for (let k = 1; k <= 1; k++) {
-        for (let dy = -k; dy <= k; dy++) {
-          for (let dx = -k; dx <= k; dx++) {
-            if (Math.max(Math.abs(dx), Math.abs(dy)) !== k) continue;
-            if (!isWaterTile(c + dx, r + dy)) { depth = k; break search; }
-          }
-        }
-      }
-      d[r * WATER_COLS + c] = depth;
-    }
-  }
-  return d;
-})();
+// outside the world counts as water, so the sea at the world edge is deep
+const isWaterOrOutside = (c, r) =>
+  (c < 0 || r < 0 || c >= WORLD_TILES || r >= WORLD_TILES) ? true : isWaterTile(c, r);
 
 // 0 = no water, 1 = shallow (walkable), 2 = deep (blocked)
 // Shallow is the thin outline of water right at the shore of lakes and rivers.
 // Narrow rivers are shallow all the way across, so you can wade through them.
-const WATER_KIND = (() => {
-  const kind = new Uint8Array(WATER_DEPTH.length);
-  for (let i = 0; i < kind.length; i++) kind[i] = WATER_DEPTH[i] === 0 ? 0 : (WATER_DEPTH[i] === 1 ? 1 : 2);
-  return kind;
-})();
-
 function waterDepth(c, r) {
-  if (c < 0 || r < 0 || c >= WATER_COLS || r >= MAP.length) return 0;
-  return WATER_DEPTH[r * WATER_COLS + c];
+  if (!isWaterTile(c, r)) return 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (!isWaterOrOutside(c + dx, r + dy)) return 1;
+    }
+  }
+  return 2;
 }
-function waterKind(c, r) {
-  if (c < 0 || r < 0 || c >= WATER_COLS || r >= MAP.length) return 0;
-  return WATER_KIND[r * WATER_COLS + c];
-}
-const isDeepWater = (c, r) => waterKind(c, r) === 2;
+const waterKind = waterDepth;
+const isDeepWater = (c, r) => waterDepth(c, r) === 2;
 
 // True while the player's feet are in shallow water
 function feetInWater() {
@@ -623,8 +603,8 @@ function wMask(g, sm, X0, Y0) {
   const k = sm.ms / TILE;
   g.globalCompositeOperation = "destination-in";
   g.imageSmoothingEnabled = true;
-  g.drawImage(sm.shape, X0 * WP * k, Y0 * WP * k, wl.width * WP * k, wl.height * WP * k,
-    0, 0, wl.width, wl.height);
+  g.drawImage(sm.shape, X0 * WP * k - sm.ox * sm.ms, Y0 * WP * k - sm.oy * sm.ms,
+    wl.width * WP * k, wl.height * WP * k, 0, 0, wl.width, wl.height);
   g.globalCompositeOperation = "source-over";
   g.imageSmoothingEnabled = false;
 }
@@ -637,7 +617,8 @@ function waterSafe(t) {
 }
 
 function drawWater(t) {
-  if (!waterSm) return;
+  ensureSmooth();
+  if (!waterSm.shape) return;
   if (!wl) waterInit();
   const X0 = Math.floor(camera.x / WP), Y0 = Math.floor(camera.y / WP);
   const g = wlx, W = wl.width, H = wl.height;
@@ -649,7 +630,7 @@ function drawWater(t) {
   wTile(g, wpat.deepB, X0 - ((t * 0.002) | 0) + 40, Y0 + ((t * 0.0012) | 0) + 25, 0.38);
 
   // 2) The walkable outline: same water, just a touch lighter so you can see where to wade
-  if (foamSm && SHALLOW_TINT > 0) {
+  if (foamSm.shape && SHALLOW_TINT > 0) {
     wdx.globalCompositeOperation = "source-over";
     wdx.clearRect(0, 0, W, H);
     wdx.fillStyle = "#fff";
@@ -665,7 +646,7 @@ function drawWater(t) {
   wTile(g, wpat.waveB, X0 - ((t * 0.0035) | 0), Y0 + ((t * 0.0018) | 0), 0.55 + 0.3 * Math.sin(t / 1500));
 
   // 4) Foam along the shore that washes in and out
-  if (foamSm) {
+  if (foamSm.shape) {
     wdx.globalCompositeOperation = "source-over";
     wdx.clearRect(0, 0, W, H);
     wTile(wdx, wpat.foam, X0 + Math.round(Math.sin(t / 1100) * 4), Y0 + ((t * 0.002) | 0), 1);
@@ -683,7 +664,7 @@ function drawWater(t) {
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(wl, Math.round(X0 * WP - camera.x), Math.round(Y0 * WP - camera.y), W * WP, H * WP);
 
-  const sx = (camera.x / TILE) * waterSm.ms, sy = (camera.y / TILE) * waterSm.ms;
+  const sx = (camera.x / TILE - waterSm.ox) * waterSm.ms, sy = (camera.y / TILE - waterSm.oy) * waterSm.ms;
   const sw = (VW / TILE) * waterSm.ms, sh = (VH / TILE) * waterSm.ms;
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(waterSm.edge, sx, sy, sw, sh, 0, 0, VW, VH);
@@ -752,8 +733,12 @@ function drawObjects() {
 
 /* ================= HOME SCREEN + SAVE ================= */
 
-const SAVE_KEY = "my-rpg-save-v1";
-const START = { x: 2.5 * TILE, y: 1.5 * TILE, dir: "down", inv: { ...EMPTY_INV }, taken: [], day: 1, time: 0 };
+const SAVE_KEY = "my-rpg-save-v2";   // v2 = seeded world (old v1 saves are not used)
+
+// Start values for a new game, standing on the spawn tile of the world
+function makeStart(sp) {
+  return { x: (sp.c + 0.5) * TILE, y: (sp.r + 0.5) * TILE, dir: "down", inv: { ...EMPTY_INV }, taken: [], day: 1, time: 0 };
+}
 
 let state = "home";   // "home" or "play"
 
@@ -768,6 +753,7 @@ function getSaveData() {
     taken: Array.from(taken),
     time: gameTime,
     day: dayCount,
+    seed: World.seedText,
     savedAt: Date.now(),
   };
 }
@@ -781,6 +767,7 @@ function applySaveData(d) {
   taken = new Set(d.taken || []);
   gameTime = d.time || 0;
   fxReset();
+  resetSmooth();
   player.moving = false;
   player.dist = 0;
   // Put the camera on the player right away (no one-frame jump)
@@ -807,7 +794,8 @@ function loadGame() {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     const d = JSON.parse(raw);
-    if (typeof d.x !== "number" || typeof d.y !== "number") return false;
+    if (typeof d.x !== "number" || typeof d.y !== "number" || d.seed === undefined) return false;
+    loadWorld(d.seed);      // same seed = same world again
     applySaveData(d);
     return true;
   } catch (e) {
@@ -833,9 +821,14 @@ function startGame() {
 }
 
 function newGame() {
+  // Seed box on the home screen. Empty = random seed.
+  const box = document.getElementById("seedInput");
+  const text = (box && box.value.trim()) || randomSeedText();
+  const spawn = createWorld(text);
   // Starting over: old save is replaced the next time you press Save
-  applySaveData(START);
+  applySaveData(makeStart(spawn));
   startGame();
+  showToast("Seed: " + World.seedText);
 }
 
 function continueGame() {
