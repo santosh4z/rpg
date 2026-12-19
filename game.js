@@ -157,6 +157,8 @@ const PICK_RANGE = 110;     // how close you must be to pick one up (A button)
 const PICK_KINDS = {
   stick: { file: "sticks.png", frames: 6, width: 44, label: "Stick" },
   rock:  { file: "rocks.png",  frames: 6, width: 38, label: "Rock" },
+  fiber: { file: "fiber.png",  frames: 1, width: 38, label: "Fiber" },
+  berry: { file: "berry.png",  frames: 1, width: 26, label: "Berry" },
 };
 Object.values(PICK_KINDS).forEach((k) => {
   k.ready = false;
@@ -165,7 +167,9 @@ Object.values(PICK_KINDS).forEach((k) => {
   k.image.src = k.file;
 });
 
-let inv = { stick: 0, rock: 0 };
+const EMPTY_INV = { stick: 0, rock: 0, fiber: 0, berry: 0 };
+let inv = { ...EMPTY_INV };
+let dayCount = 1;
 let taken = new Set();      // "col,row" of items already picked up
 
 // Item on a grass tile (same every time), or null
@@ -200,13 +204,44 @@ function drawPickups() {
   }
 }
 
+// Bushes can hold fiber (green bushes, 20%) or berries (red bushes, 10%)
+const RED_BUSH_FRAMES = [6, 7, 8];     // frames of bushes.png that are red
+const FIBER_CHANCE = 20, BERRY_CHANCE = 10;
+
+function bushItemAt(c, r) {
+  if (getCh(c, r) !== "#" || taken.has("b" + c + "," + r)) return null;
+  const f = pickFrame(SPRITES.bush, c, r);
+  const red = RED_BUSH_FRAMES.includes(f);
+  const h = hash(c * 23 + 11, r * 37 + 5) % 100;
+  if (h >= (red ? BERRY_CHANCE : FIBER_CHANCE)) return null;
+  const cx = (c + 0.5) * TILE, base = (r + 1) * TILE - 6;
+  return {
+    kind: red ? "berry" : "fiber",
+    x: cx, y: base - 24,                              // where you pick it up
+    vx: cx + (red ? 14 : -24), vy: base - (red ? 30 : 2),   // where it is drawn
+    key: "b" + c + "," + r,
+  };
+}
+
+function drawBushItem(c, r) {
+  const it = bushItemAt(c, r);
+  if (!it) return;
+  const k = PICK_KINDS[it.kind];
+  if (!k.ready) return;
+  const dw = k.width, dh = dw * k.fh / k.fw;
+  const bob = Math.sin(performance.now() / 500 + c) * 1.5;
+  ctx.drawImage(k.image, 0, 0, k.fw, k.fh,
+    Math.round(it.vx - camera.x - dw / 2), Math.round(it.vy - camera.y - dh + bob),
+    Math.round(dw), Math.round(dh));
+}
+
 // Picks up the closest item near the player. Returns true if it did.
 function tryPickup() {
   const pc = Math.floor(player.x / TILE), pr = Math.floor(player.y / TILE);
   let best = null, bd = PICK_RANGE;
   for (let r = pr - 2; r <= pr + 2; r++) {
     for (let c = pc - 2; c <= pc + 2; c++) {
-      const it = pickupAt(c, r);
+      const it = pickupAt(c, r) || bushItemAt(c, r);
       if (!it) continue;
       const d = Math.hypot(it.x - player.x, it.y - (player.y + player.r / 2));
       if (d < bd) { bd = d; best = it; }
@@ -474,7 +509,7 @@ function drawObjects() {
         items.push({
           y: objectBaseY(r, c),
           x: c,
-          draw: () => drawObject(ctx, tile, c, r, camera.x, camera.y),
+          draw: () => { drawObject(ctx, tile, c, r, camera.x, camera.y); if (tile.sprite === "bush") drawBushItem(c, r); },
         });
       }
     }
@@ -489,7 +524,7 @@ function drawObjects() {
 /* ================= HOME SCREEN + SAVE ================= */
 
 const SAVE_KEY = "my-rpg-save-v1";
-const START = { x: 2.5 * TILE, y: 1.5 * TILE, dir: "down", inv: { stick: 0, rock: 0 }, taken: [] };
+const START = { x: 2.5 * TILE, y: 1.5 * TILE, dir: "down", inv: { ...EMPTY_INV }, taken: [], day: 1, time: 0 };
 
 let state = "home";   // "home" or "play"
 
@@ -503,6 +538,7 @@ function getSaveData() {
     inv: inv,
     taken: Array.from(taken),
     time: gameTime,
+    day: dayCount,
     savedAt: Date.now(),
   };
 }
@@ -511,7 +547,8 @@ function applySaveData(d) {
   player.x = d.x;
   player.y = d.y;
   player.dir = d.dir || "down";
-  inv = d.inv || { stick: 0, rock: 0 };
+  inv = { ...EMPTY_INV, ...(d.inv || {}) };
+  dayCount = d.day || 1;
   taken = new Set(d.taken || []);
   gameTime = d.time || 0;
   fxReset();
@@ -662,7 +699,8 @@ function draw(t) {
     }
   }
 
-  // 2) Water (smooth shape)
+  // 2) Grass patches, blades and flowers, then water (smooth shape)
+  fxSafe(fxTerrain, t);
   if (anyWater) drawWater(t);
 
   // 3) Footprints, shadows and dust on the ground, then pickups
@@ -777,7 +815,10 @@ function fxUpdate(dt) {
   fxCompute();
 
   const ph = gameTime < DAY_MS ? "day" : "night";
-  if (fxPhase && ph !== fxPhase) showToast(ph === "night" ? "Night falls..." : "A new day begins");
+  if (fxPhase && ph !== fxPhase) {
+    if (ph === "day") dayCount++;
+    showToast(ph === "night" ? "Night falls..." : "Day " + dayCount + " begins");
+  }
   fxPhase = ph;
 
   for (const list of [fxParts, fxPrints]) {
@@ -824,52 +865,30 @@ function fxStep(moved) {
   if (fxParts.length > 60) fxParts.splice(0, fxParts.length - 60);
 }
 
-/* ---------- shadows ---------- */
+/* ---------- shadows: soft blobs that stay attached to the object ---------- */
 
-// Soft ground ellipse (used for small things and trunk contact)
-function fxEllipse(x, y, rx, ry, a) {
-  ctx.fillStyle = "rgba(8,18,10," + a.toFixed(3) + ")";
-  ctx.beginPath();
-  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
-  ctx.fill();
-}
-function fxContact(x, y, rx, ry, a) {
-  fxEllipse(x, y, rx * 1.3, ry * 1.4, a * 0.45);
-  fxEllipse(x, y, rx, ry, a);
-}
-
-// A dark, slightly blurred copy of a sprite sheet (made once, then reused)
-const fxShadowSheets = new Map();
-function fxShadowSheet(key, img) {
-  let c = fxShadowSheets.get(key);
-  if (c) return c;
-  c = document.createElement("canvas");
-  c.width = img.width;
-  c.height = img.height;
+// One soft dark blob (made once). Stretched into an ellipse when drawn.
+let fxBlobC = null;
+function fxBlobSprite() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
   const g = c.getContext("2d");
-  g.filter = "blur(3px)";                 // ignored by very old browsers
-  g.drawImage(img, 0, 0);
-  g.filter = "none";
-  g.globalCompositeOperation = "source-in";
-  g.fillStyle = "#08120a";
-  g.fillRect(0, 0, c.width, c.height);
-  fxShadowSheets.set(key, c);
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0.00, "rgba(6,16,8,1)");
+  gr.addColorStop(0.40, "rgba(6,16,8,0.85)");
+  gr.addColorStop(0.70, "rgba(6,16,8,0.38)");
+  gr.addColorStop(1.00, "rgba(6,16,8,0)");
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 64, 64);
   return c;
 }
-
-// Casts the real shape of a sprite onto the ground: the picture is flipped
-// down from its base and leaned away from the sun / moon.
-function fxCast(key, img, sx, sy, sw, sh, baseX, baseY, dw, dh, a) {
-  const S = fxState.sx, L = fxState.len;
-  ctx.save();
-  ctx.globalAlpha = Math.min(0.5, a);
-  ctx.translate(Math.round(baseX), Math.round(baseY));
-  ctx.transform(1, 0, -S * L * 0.5, -(0.08 + 0.2 * L), 0, 0);
-  ctx.drawImage(fxShadowSheet(key, img), sx, sy, sw, sh, -dw / 2, -dh, dw, dh);
-  ctx.restore();
+function fxBlob(x, y, rx, ry, a) {
+  ctx.globalAlpha = Math.min(0.6, a);
+  ctx.drawImage(fxBlobC, x - rx, y - ry, rx * 2, ry * 2);
 }
 
 function fxGround() {
+  if (!fxBlobC) fxBlobC = fxBlobSprite();
   const S = fxState.sx, L = fxState.len, A = fxState.sa;
 
   // Footprints
@@ -881,7 +900,10 @@ function fxGround() {
     ctx.fill();
   }
 
-  // Trees and bushes cast their own shape
+  ctx.imageSmoothingEnabled = true;
+
+  // Trees and bushes: a soft canopy shadow around the base, pushed a little
+  // away from the sun, with a darker core and a dark spot at the trunk.
   const c0 = Math.floor(camera.x / TILE) - OBJ_MARGIN_X;
   const c1 = Math.ceil((camera.x + VW) / TILE) + OBJ_MARGIN_X;
   const r0 = Math.floor(camera.y / TILE);
@@ -895,12 +917,16 @@ function fxGround() {
       const off = treeOffset(c, r);
       const cx = (c + 0.5) * TILE + off.x - camera.x;
       const base = objectBaseY(r, c) - camera.y;
-      const k = sizeFactor(sp, c, r);
-      const dw = sp.fw * k, dh = sp.fh * k;
-      const f = pickFrame(sp, c, r);
-      const isTree = tile.sprite === "tree";
-      fxCast(tile.sprite, sp.image, f * sp.fw, 0, sp.fw, sp.fh, cx, base - 2, dw, dh, A * (isTree ? 1.5 : 1.2));
-      fxContact(cx, base - 1, isTree ? 20 : dw * 0.28, isTree ? 7 : dw * 0.1, A * 1.2);
+      const dw = sp.fw * sizeFactor(sp, c, r);
+      if (tile.sprite === "tree") {
+        const rx = dw * 0.34, ry = rx * 0.40;
+        fxBlob(cx + S * L * dw * 0.16, base - 2 + ry * 0.35, rx, ry, A * 1.7);
+        fxBlob(cx + S * L * dw * 0.07, base - 2 + ry * 0.2, rx * 0.5, ry * 0.55, A * 1.4);
+        fxBlob(cx, base - 1, 22, 8, A * 1.5);
+      } else {
+        const rx = dw * 0.42;
+        fxBlob(cx + S * L * dw * 0.10, base - 3, rx, rx * 0.32, A * 1.5);
+      }
     }
   }
 
@@ -911,19 +937,17 @@ function fxGround() {
     for (let c = pc0; c < pc1; c++) {
       const it = pickupAt(c, r);
       if (!it) continue;
-      fxContact(it.x - camera.x + S * L * 4, it.y - camera.y + (it.kind === "rock" ? 9 : 5), 13, 4.5, A * 1.1);
+      fxBlob(it.x - camera.x + S * L * 4, it.y - camera.y + (it.kind === "rock" ? 9 : 5), 15, 5.5, A * 1.8);
     }
   }
 
-  // Player: cast the real sprite frame, plus a contact shadow at the feet
+  // Player
   const px = player.x - camera.x, feet = player.y + player.r - camera.y;
-  if (sprite.ready) {
-    const fw = sprite.width / 3, fh = sprite.height / 4;
-    const dw = fw * (SPRITE_H / fh);
-    const col = player.moving ? WALK[Math.floor(player.dist / STEP_DIST) % WALK.length] : IDLE_FRAME;
-    fxCast("player", sprite, col * fw, DIR_ROW[player.dir] * fh, fw, fh, px, feet - 2, dw, SPRITE_H, A * 1.4);
-  }
-  fxContact(px, feet - 3, 20, 7, A * 1.2);
+  fxBlob(px + S * L * 10, feet - 3, 26 + 6 * L, 10, A * 1.8);
+  fxBlob(px + S * L * 4, feet - 3, 15, 5.5, A * 1.5);
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.globalAlpha = 1;
 
   // Dust (under the player, flat and low)
   for (const p of fxParts) {
@@ -934,6 +958,122 @@ function fxGround() {
     ctx.ellipse(p.x - camera.x, p.y - camera.y, s * 1.4, s * 0.7, 0, 0, Math.PI * 2);
     ctx.fill();
   }
+}
+
+/* ---------- richer grass: light / dark patches, blades, small flowers ---------- */
+
+const FX_TUFTS = [];
+const FX_FLOWERS = [];
+let fxPatchLight = null, fxPatchDark = null;
+
+function fxPatchSprite(rgb) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const g = c.getContext("2d");
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, "rgba(" + rgb + ",1)");
+  gr.addColorStop(1, "rgba(" + rgb + ",0)");
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 64, 64);
+  return c;
+}
+
+function fxTerrainInit() {
+  fxPatchLight = fxPatchSprite("255,255,150");
+  fxPatchDark = fxPatchSprite("0,30,0");
+
+  // Tiny pixel-art grass tufts, drawn in code (12 x 10 art pixels, 3x3 screen pixels each)
+  const GREENS = ["#2a5a22", "#3e8032", "#62a843", "#98d466"];
+  let seed = 11;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const P = 3, W = 12, H = 10;
+  for (let v = 0; v < 6; v++) {
+    const c = document.createElement("canvas");
+    c.width = W * P; c.height = H * P;
+    const g = c.getContext("2d");
+    const blades = 3 + Math.floor(rnd() * 3);
+    for (let b = 0; b < blades; b++) {
+      const x = 2 + Math.floor(rnd() * (W - 5));
+      const hgt = 4 + Math.floor(rnd() * 5);
+      const lean = rnd() < 0.5 ? -1 : 1;
+      for (let y = 0; y < hgt; y++) {
+        const t = y / hgt;
+        const px = x + (y > hgt * 0.55 ? lean * Math.floor((y - hgt * 0.55) / 1.5) : 0);
+        g.fillStyle = GREENS[Math.min(3, Math.floor(t * 4))];
+        g.fillRect(px * P, (H - 1 - y) * P, P, P);
+        if (y < hgt * 0.5) {
+          g.fillStyle = GREENS[Math.max(0, Math.floor(t * 4) - 1)];
+          g.fillRect((px + 1) * P, (H - 1 - y) * P, P, P);
+        }
+      }
+    }
+    FX_TUFTS.push(c);
+  }
+
+  // Tiny flowers (5 x 5 art pixels)
+  for (const col of ["#ffffff", "#ffe066", "#8ec5ff", "#ff9ec4"]) {
+    const c = document.createElement("canvas");
+    c.width = c.height = 5 * P;
+    const g = c.getContext("2d");
+    g.fillStyle = "#3e8032"; g.fillRect(2 * P, 3 * P, P, 2 * P);
+    g.fillStyle = col;
+    g.fillRect(2 * P, 0, P, P); g.fillRect(P, P, P, P); g.fillRect(3 * P, P, P, P); g.fillRect(2 * P, 2 * P, P, P);
+    g.fillStyle = "#ffcc33"; g.fillRect(2 * P, P, P, P);
+    FX_FLOWERS.push(c);
+  }
+}
+
+function fxTerrain(t) {
+  if (!fxPatchLight) fxTerrainInit();
+
+  // Big soft light and dark patches: the ground looks uneven and rolling
+  const CELL = 220;
+  const cx0 = Math.floor(camera.x / CELL) - 1, cx1 = Math.ceil((camera.x + VW) / CELL) + 1;
+  const cy0 = Math.floor(camera.y / CELL) - 1, cy1 = Math.ceil((camera.y + VH) / CELL) + 1;
+  ctx.imageSmoothingEnabled = true;
+  for (let cy = cy0; cy < cy1; cy++) {
+    for (let cx = cx0; cx < cx1; cx++) {
+      const h = hash(cx * 7 + 101, cy * 13 + 53);
+      if (h % 3 === 0) continue;
+      const rad = 90 + ((h >>> 4) % 90);
+      const x = cx * CELL + ((h >>> 9) % CELL) - camera.x;
+      const y = cy * CELL + ((h >>> 15) % CELL) - camera.y;
+      const light = h % 2 === 0;
+      ctx.globalAlpha = light ? 0.15 : 0.17;
+      ctx.drawImage(light ? fxPatchLight : fxPatchDark, x - rad, y - rad * 0.7, rad * 2, rad * 1.4);
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.imageSmoothingEnabled = false;
+
+  // Grass tufts (they sway in the wind) and a few flowers, only on plain grass tiles
+  const c0 = Math.floor(camera.x / TILE) - 1, c1 = Math.ceil((camera.x + VW) / TILE) + 1;
+  const r0 = Math.floor(camera.y / TILE) - 1, r1 = Math.ceil((camera.y + VH) / TILE) + 2;
+  for (let r = r0; r < r1; r++) {
+    for (let c = c0; c < c1; c++) {
+      if (getCh(c, r) !== ".") continue;
+      const h = hash(c * 31 + 7, r * 17 + 3);
+      const n = h % 3;                                   // 0, 1 or 2 tufts on this tile
+      for (let i = 0; i < n; i++) {
+        const hh = hash(c * 5 + i * 97, r * 11 + i * 59);
+        const x = c * TILE + 8 + (hh % 84) - camera.x;
+        const y = r * TILE + 22 + ((hh >>> 7) % 72) - camera.y;
+        const spr = FX_TUFTS[(hh >>> 14) % FX_TUFTS.length];
+        const sway = Math.sin(t / 700 + c * 0.8 + r * 0.5 + i) * 0.14;
+        ctx.setTransform(1, 0, sway, 1, Math.round(x), Math.round(y));
+        ctx.drawImage(spr, -spr.width / 2, -spr.height);
+      }
+      if (h % 100 < 7) {
+        const f = FX_FLOWERS[(h >>> 8) % FX_FLOWERS.length];
+        const x = c * TILE + 10 + ((h >>> 12) % 80) - camera.x;
+        const y = r * TILE + 20 + ((h >>> 19) % 70) - camera.y;
+        const sway = Math.sin(t / 800 + c + r) * 0.1;
+        ctx.setTransform(1, 0, sway, 1, Math.round(x), Math.round(y));
+        ctx.drawImage(f, -f.width / 2, -f.height);
+      }
+    }
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
 }
 
 /* ---------- day / night light ---------- */
@@ -1076,7 +1216,7 @@ function fxVignette() {
   ctx.globalAlpha = 1;
 }
 
-/* ---------- time indicator (top left): sun / moon + minutes left, 8 to 1 ---------- */
+/* ---------- time indicator (top left): sun / moon, minutes left (8 to 1), day number ---------- */
 
 function drawClock() {
   const isDay = gameTime < DAY_MS;
@@ -1084,10 +1224,10 @@ function drawClock() {
   const mins = Math.max(1, Math.ceil(left / 60000));
 
   ctx.fillStyle = "rgba(0,0,0,0.6)";
-  ctx.fillRect(14, 14, 92, 44);
+  ctx.fillRect(14, 14, 190, 44);
   ctx.strokeStyle = "#000";
   ctx.lineWidth = 4;
-  ctx.strokeRect(14, 14, 92, 44);
+  ctx.strokeRect(14, 14, 190, 44);
 
   const ix = 40, iy = 36;
   if (isDay) {
@@ -1105,11 +1245,16 @@ function drawClock() {
     ctx.fill("evenodd");
     ctx.restore();
   }
-  ctx.font = "bold 32px 'Courier New', monospace";
-  ctx.fillStyle = "#fff";
-  ctx.textAlign = "center";
   ctx.textBaseline = "middle";
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 32px 'Courier New', monospace";
+  ctx.textAlign = "center";
   ctx.fillText(String(mins), 78, 37);
+  ctx.fillStyle = "rgba(255,255,255,0.35)";
+  ctx.fillRect(100, 24, 2, 24);
+  ctx.fillStyle = "#ffe27a";
+  ctx.font = "bold 22px 'Courier New', monospace";
+  ctx.fillText("DAY " + dayCount, 155, 37);
   ctx.textAlign = "start";
   ctx.textBaseline = "alphabetic";
 }
