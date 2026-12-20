@@ -36,49 +36,7 @@
 
   <!-- Home screen -->
   <div id="home">
-    <svg class="scene" viewBox="0 0 160 90" preserveAspectRatio="xMidYMax slice" shape-rendering="crispEdges" aria-hidden="true">
-      <defs>
-        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stop-color="#0b0f3a"/><stop offset="1" stop-color="#3a4ca0"/>
-        </linearGradient>
-        <g id="pine"><polygon points="0,-9 3,-4 1.5,-4 4,0 -4,0 -1.5,-4 -3,-4" fill="#14472c"/><rect x="-0.5" y="0" width="1" height="2" fill="#2b1b12"/></g>
-      </defs>
-      <rect width="160" height="90" fill="url(#sky)"/>
-      <circle cx="118" cy="16" r="9" fill="#e9eeff"/>
-      <circle cx="118" cy="16" r="12" fill="#e9eeff" opacity=".12"/>
-      <circle cx="115" cy="13" r="1.5" fill="#bcc6ec"/><circle cx="121" cy="19" r="2" fill="#bcc6ec"/>
-      <polygon points="0,62 18,30 32,46 52,18 76,52 98,34 122,54 142,30 160,50 160,70 0,70" fill="#3d56a8"/>
-      <polygon points="52,18 44,30 49,28 53,33 57,28 61,31" fill="#e8efff"/>
-      <polygon points="18,30 13,39 17,37 20,41 24,36" fill="#e8efff"/>
-      <polygon points="142,30 137,38 141,37 144,40 148,36" fill="#e8efff"/>
-      <polygon points="0,70 25,52 45,62 70,50 100,64 130,52 160,66 160,75 0,75" fill="#2c3f86"/>
-      <rect y="66" width="160" height="24" fill="#16502a"/>
-      <g id="treeline">
-        <use href="#pine" x="6" y="68"/><use href="#pine" x="20" y="67"/><use href="#pine" x="48" y="68"/>
-        <use href="#pine" x="60" y="67"/><use href="#pine" x="74" y="68"/><use href="#pine" x="92" y="67"/>
-        <use href="#pine" x="108" y="68"/><use href="#pine" x="124" y="67"/><use href="#pine" x="138" y="68"/>
-      </g>
-      <rect y="70" width="160" height="20" fill="#1d6b33"/>
-      <rect y="70" width="160" height="2" fill="#2f8a43"/>
-      <polygon points="88,70 94,70 92,90 74,90" fill="#6aa7e8"/>
-      <polygon points="90,70 92,70 88,90 84,90" fill="#a8d4ff" opacity=".7"/>
-      <!-- cabin -->
-      <rect x="10" y="68" width="30" height="16" fill="#8a5a2e"/>
-      <rect x="10" y="68" width="30" height="2" fill="#a8723a"/>
-      <polygon points="7,69 25,59 43,69" fill="#3a3f8a"/>
-      <rect x="31" y="54" width="3" height="8" fill="#2a2a3a"/>
-      <circle cx="25" cy="64" r="2" fill="#ffd36b"/>
-      <rect x="13" y="72" width="6" height="5" fill="#ffd36b"/>
-      <rect x="31" y="72" width="6" height="5" fill="#ffd36b"/>
-      <rect x="22" y="73" width="6" height="11" fill="#4a2c18"/>
-      <rect x="0" y="84" width="160" height="6" fill="#17572a"/>
-      <!-- big tree -->
-      <rect x="143" y="52" width="6" height="38" fill="#4a2c18"/>
-      <circle cx="146" cy="44" r="13" fill="#1a5a2c"/>
-      <circle cx="154" cy="52" r="10" fill="#14472c"/>
-      <circle cx="138" cy="52" r="9" fill="#1f6a34"/>
-      <rect x="150" y="56" width="1.5" height="4" fill="#ffd36b"/>
-    </svg>
+    <canvas id="homeArt"></canvas>
 
     <div class="stars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
     <div class="flies"><i></i><i></i><i></i><i></i><i></i><i></i></div>
@@ -96,6 +54,198 @@
       <input id="seedInput" type="text" maxlength="24" placeholder="SEED (OPTIONAL)" autocomplete="off" spellcheck="false">
     </div>
   </div>
+
+  <script>
+/* Moonvale home screen pixel art — drawn at 320x144 and scaled up crisp */
+(function () {
+  var cv = document.getElementById("homeArt");
+  if (!cv) return;
+  var W = 320, H = 144;
+  cv.width = W; cv.height = H;
+  var c = cv.getContext("2d");
+  var seed = 7;
+  function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+  function rect(x, y, w, h, col) { c.fillStyle = col; c.fillRect(x | 0, y | 0, w | 0, h | 0); }
+  function px(x, y, col) { c.fillStyle = col; c.fillRect(x | 0, y | 0, 1, 1); }
+  var BAY = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
+  function bay(x, y) { return (BAY[y & 3][x & 3] + 0.5) / 16; }
+  function disc(cx, cy, r, fn) {
+    for (var y = -r; y <= r; y++) for (var x = -r; x <= r; x++)
+      if (x * x + y * y <= r * r) fn(cx + x, cy + y, x, y);
+  }
+  function glow(cx, cy, r0, r1, col, maxA) {
+    for (var y = cy - r1; y <= cy + r1; y++) for (var x = cx - r1; x <= cx + r1; x++) {
+      var d = Math.sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
+      if (d > r0 && d < r1) { var t = (1 - (d - r0) / (r1 - r0)) * maxA; if (t > bay(x, y)) px(x, y, col); }
+    }
+  }
+
+  /* ---- sky (dithered gradient) ---- */
+  var sky = ["#060926","#0b1040","#121a58","#1b2870","#27388a","#3a4fa8","#5568c0"];
+  for (var y = 0; y < 112; y++) for (var x = 0; x < W; x++) {
+    var t = (y / 112) * (sky.length - 1), lo = Math.floor(t), f = t - lo;
+    px(x, y, sky[f > bay(x, y) ? Math.min(lo + 1, sky.length - 1) : lo]);
+  }
+  /* stars */
+  for (var i = 0; i < 90; i++) {
+    var sx = (rnd() * W) | 0, sy = (rnd() * 62) | 0;
+    px(sx, sy, rnd() < .5 ? "#fff7c2" : "#9aa8ee");
+    if (rnd() < .12) { px(sx - 1, sy, "#c9d2ff"); px(sx + 1, sy, "#c9d2ff"); px(sx, sy - 1, "#c9d2ff"); px(sx, sy + 1, "#c9d2ff"); px(sx, sy, "#fff"); }
+  }
+  /* moon + glow */
+  var MX = 232, MY = 36;
+  glow(MX, MY, 20, 52, "#6a7ed0", .85);
+  glow(MX, MY, 20, 32, "#9aaae8", .7);
+  disc(MX, MY, 20, function (x, y, dx, dy) {
+    var shade = (dx + dy) / 40;               // lit from upper-left
+    px(x, y, shade > .28 ? "#cfcca4" : shade > .08 ? "#e6e3bf" : "#f6f3d8");
+  });
+  [[-7,-6,4],[6,-2,5],[-3,8,3],[9,9,2],[-12,3,2],[2,-13,2]].forEach(function (k) {
+    disc(MX + k[0], MY + k[1], k[2], function (x, y, dx, dy) { px(x, y, (dx + dy < 0) ? "#c3c09a" : "#e9e6c6"); });
+  });
+  /* clouds */
+  [[150,44,60],[176,50,70],[262,58,52],[40,40,50],[90,56,44]].forEach(function (k) {
+    for (var i = 0; i < 3; i++) rect(k[0] + i * 4, k[1] + i * 3, k[2] - i * 10, 2, i == 0 ? "#3c4ea6" : "#2e3e92");
+    rect(k[0] + 6, k[1] - 2, k[2] - 20, 2, "#4f62bb");
+  });
+
+  /* ---- mountains ---- */
+  function ridge(base, amp, sc, ph) {
+    return function (x) {
+      var v = Math.abs(Math.sin(x * sc + ph)) * .6 + Math.abs(Math.sin(x * sc * 2.3 + ph * 2)) * .3 + Math.sin(x * sc * 5 + ph) * .1;
+      return base - v * amp;
+    };
+  }
+  function mountain(fn, base, snowLine, cA, cB, cSnow, cSnowSh) {
+    for (var x = 0; x < W; x++) {
+      var top = Math.round(fn(x)), prev = Math.round(fn(x - 1));
+      for (var y = top; y < base; y++) {
+        var lit = fn(x - 2) > fn(x + 2);                       // slope faces light
+        var col = ((x * 5 + y * 3) % 13 < 2) ? cB : (lit ? cA : cB);
+        if (y < snowLine + ((x * 7) % 5)) col = (lit && (x + y) % 9) ? cSnow : cSnowSh;
+        px(x, y, col);
+      }
+      px(x, top, (top < snowLine) ? "#ffffff" : cA);
+    }
+  }
+  mountain(ridge(96, 66, .028, 1.2), 120, 58, "#4a5fb6", "#34479a", "#e9f0ff", "#b3c1ee");
+  mountain(ridge(104, 34, .045, 3.4), 120, 0, "#33458f", "#26357a", "#fff", "#fff");
+  /* mist */
+  for (var y = 92; y < 114; y++) for (var x = 0; x < W; x++) {
+    var t = 1 - Math.abs(y - 103) / 11; if (t > 0 && t * .8 > bay(x, y)) px(x, y, "#6a7ed0");
+  }
+
+  /* ---- pines ---- */
+  function pine(cx, base, h, dark, light) {
+    for (var i = 0; i < h; i++) {
+      var hw = Math.floor(i * .42) + ((i % 4 === 3) ? 1 : 0);
+      for (var x = -hw; x <= hw; x++) px(cx + x, base - h + i, x < 0 ? light : (x === 0 && i % 4 === 3 ? light : dark));
+    }
+    rect(cx, base, 1, 2, "#2b1b12");
+  }
+  for (var x = 4; x < W; x += 7 + ((rnd() * 5) | 0)) pine(x, 114, 11 + ((rnd() * 7) | 0), "#0c3626", "#145034");
+  for (var x = 0; x < W; x += 9 + ((rnd() * 6) | 0)) pine(x, 120, 16 + ((rnd() * 9) | 0), "#093020", "#0f4a2c");
+
+  /* ---- ground ---- */
+  var g = ["#2f8a44","#27763a","#1f6330","#1a5429"];
+  for (var y = 116; y < H; y++) for (var x = 0; x < W; x++) {
+    var t = (y - 116) / (H - 116) * (g.length - 1), lo = Math.floor(t), f = t - lo;
+    px(x, y, g[f > bay(x, y) ? Math.min(lo + 1, g.length - 1) : lo]);
+  }
+  for (var x = 0; x < W; x++) px(x, 116 + ((Math.sin(x * .2) * 1.2) | 0), "#4aa75a");
+  /* river */
+  for (var y = 117; y < H; y++) {
+    var k = y - 117, cx = 214 - k * .9 + Math.sin(y * .33) * 3, hw = 3 + k * .75;
+    for (var x = Math.floor(cx - hw - 1); x <= Math.ceil(cx + hw + 1); x++) {
+      var d = Math.abs(x - cx);
+      if (d > hw + 1) continue;
+      if (d > hw - .3) px(x, y, "#9bc0f0");
+      else px(x, y, ((x + y * 2) % 7 === 0) ? "#a8d4ff" : ((x * 3 + y) % 11 === 0) ? "#3d6fc0" : (d > hw - 2 ? "#3768b8" : "#4f86d6"));
+    }
+  }
+  /* dirt path to the cabin */
+  for (var y = 129; y < H; y++) {
+    var k = y - 129, cx = 66 - k * 1.3 + Math.sin(y * .4) * 1.5, hw = 4 + k * .35;
+    for (var x = Math.floor(cx - hw); x <= cx + hw; x++) px(x, y, ((x + y) % 5 === 0) ? "#85633c" : (x < cx - hw + 1 ? "#a07c4c" : "#6e4f2d"));
+  }
+  /* grass tufts + flowers */
+  for (var i = 0; i < 220; i++) {
+    var x = (rnd() * W) | 0, y = 118 + ((rnd() * 26) | 0);
+    px(x, y, "#58b865"); px(x, y - 1, "#3f9c52"); if (rnd() < .5) px(x + 1, y, "#3f9c52");
+  }
+  var fl = ["#f6e08a","#f08ac0","#8ab8ff","#ffffff"];
+  for (var i = 0; i < 60; i++) { var x = (rnd() * W) | 0, y = 120 + ((rnd() * 24) | 0); px(x, y, fl[i & 3]); }
+
+  /* ---- cabin ---- */
+  var CX = 38, CW = 56, CY = 108, GY = 130;
+  glow(CX + 28, 120, 10, 30, "#ffcf5a", .35);
+  rect(CX, CY, CW, GY - CY, "#8c5c30");
+  for (var y = CY; y < GY; y += 3) rect(CX, y + 2, CW, 1, "#6a4424");
+  for (var y = CY; y < GY; y += 3) { px(CX, y, "#b07a42"); px(CX + 1, y, "#b07a42"); px(CX + CW - 1, y, "#6a4424"); }
+  rect(CX, GY, CW, 2, "#3a2a1c");
+  /* chimney + smoke */
+  rect(CX + 40, 88, 7, 18, "#55556a"); rect(CX + 40, 88, 7, 2, "#7a7a92"); rect(CX + 40, 90, 2, 16, "#6a6a82");
+  [[CX + 43, 84],[CX + 45, 80],[CX + 44, 76]].forEach(function (s, i) { disc(s[0], s[1], 3 - (i > 1 ? 0 : 0), function (x, y) { if (bay(x, y) < .75 - i * .15) px(x, y, "#5a6ab8"); }); });
+  /* roof */
+  var RT = 88;
+  for (var y = RT; y <= CY; y++) {
+    var hw = Math.round((y - RT) * (CW / 2 + 6) / (CY - RT));
+    for (var x = -hw; x <= hw; x++) {
+      var shing = ((y - RT) % 4 === 3) ? "#27307a" : ((x + y) % 6 === 0 ? "#4a58b0" : "#3a4698");
+      px(CX + CW / 2 + x, y, x < -hw + 2 ? "#6676d0" : x > hw - 2 ? "#2a3480" : shing);
+    }
+  }
+  rect(CX - 6, CY, CW + 12, 2, "#232c70");
+  /* gable window */
+  disc(CX + 28, 100, 4, function (x, y) { px(x, y, "#ffd36b"); });
+  rect(CX + 28, 96, 1, 9, "#4a2c18"); rect(CX + 24, 100, 9, 1, "#4a2c18");
+  /* windows */
+  [CX + 7, CX + 39].forEach(function (wx) {
+    rect(wx - 1, 114, 12, 11, "#4a2c18"); rect(wx, 115, 10, 9, "#ffcf5a");
+    rect(wx + 4, 115, 1, 9, "#4a2c18"); rect(wx, 119, 10, 1, "#4a2c18"); rect(wx, 115, 10, 1, "#ffe9a0");
+    rect(wx - 2, 125, 14, 2, "#6a4424");
+  });
+  /* door */
+  rect(CX + 22, 116, 11, 14, "#3a2010"); rect(CX + 23, 117, 9, 13, "#5a3418");
+  rect(CX + 27, 117, 1, 13, "#3a2010"); px(CX + 30, 124, "#ffd36b");
+  rect(CX + 20, 130, 15, 2, "#7a7a8a");
+  /* lamp post */
+  rect(100, 112, 2, 20, "#2a2a3a"); rect(98, 109, 6, 5, "#ffe08a"); rect(97, 108, 8, 1, "#2a2a3a"); rect(98, 114, 6, 1, "#2a2a3a");
+  glow(101, 111, 3, 20, "#ffd86a", .6);
+  /* fence */
+  for (var x = 4; x < 30; x += 7) { rect(x, 122, 2, 10, "#6a4424"); px(x, 122, "#a07040"); }
+  rect(4, 125, 26, 2, "#8a5a2e"); rect(4, 129, 26, 1, "#6a4424");
+
+  /* ---- big tree ---- */
+  var TX = 296;
+  rect(TX - 5, 72, 10, 62, "#58381f");
+  for (var y = 72; y < 134; y++) { rect(TX - 5, y, 2, 1, "#7a5230"); rect(TX + 3, y, 2, 1, "#3e2614"); if (y % 6 === 0) rect(TX - 1, y, 2, 1, "#3e2614"); }
+  rect(TX - 9, 130, 18, 4, "#58381f"); rect(TX - 9, 130, 3, 4, "#7a5230");
+  var blobs = [[TX,52,24],[TX-20,66,17],[TX+20,68,17],[TX-4,78,15],[TX+10,40,15],[TX-14,44,14]];
+  blobs.forEach(function (b) { disc(b[0], b[1], b[2], function (x, y, dx, dy) {
+    var s = (dx * .6 + dy * .8) / b[2];
+    px(x, y, s > .45 ? "#0b3a20" : s > .1 ? "#115030" : "#176a3a");
+  }); });
+  blobs.forEach(function (b) { disc(b[0] - 5, b[1] - 6, (b[2] * .55) | 0, function (x, y) { if (rnd() < .55) px(x, y, "#2a8a48"); }); });
+  for (var i = 0; i < 70; i++) { var a = rnd() * 6.28, r = rnd() * 22; px(TX + Math.cos(a) * r, 54 + Math.sin(a) * r * .9, "#46b45e"); }
+  rect(TX - 22, 92, 1, 9, "#2a2a3a"); rect(TX - 24, 100, 5, 6, "#ffe08a"); rect(TX - 24, 99, 5, 1, "#2a2a3a");
+  glow(TX - 22, 103, 3, 14, "#ffd86a", .55);
+
+  /* ---- little hero ---- */
+  var HX = 128, HY = 130;
+  rect(HX - 2, HY - 11, 5, 3, "#2a1c16"); rect(HX - 2, HY - 8, 5, 3, "#f0c9a0"); px(HX - 1, HY - 7, "#2a1c16"); px(HX + 1, HY - 7, "#2a1c16");
+  rect(HX - 3, HY - 5, 7, 5, "#2f3f8a"); rect(HX - 3, HY - 5, 1, 5, "#4a5cc0");
+  rect(HX - 2, HY, 2, 2, "#2a1c16"); rect(HX + 1, HY, 2, 2, "#2a1c16");
+  rect(HX - 3, HY + 2, 8, 1, "#143d22");
+
+  /* foreground blades */
+  for (var i = 0; i < 120; i++) {
+    var x = (rnd() * W) | 0, y = 134 + ((rnd() * 10) | 0), h = 2 + ((rnd() * 3) | 0), col = rnd() < .5 ? "#163f20" : "#2f8a44";
+    rect(x, y, 1, h, col);
+  }
+})();
+
+  </script>
 
   <script src="mapdata.js"></script>
   <script src="map.js"></script>
