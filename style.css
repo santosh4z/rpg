@@ -35,18 +35,18 @@ canvas {
   left: calc(16px + env(safe-area-inset-left, 0px));
   bottom: 16px;
   z-index: 2;
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  display: flex; flex-direction: column; align-items: center; gap: 7px;
 }
-.row { display: flex; gap: 8px; }
+.row { display: flex; gap: 7px; }
 
 #buttons {
   position: fixed;
   right: calc(20px + env(safe-area-inset-right, 0px));
   bottom: 24px;
   z-index: 2;
-  display: flex; align-items: flex-end; gap: 14px;
+  display: flex; align-items: flex-end; gap: 13px;
 }
-#btnA { margin-bottom: 52px; }   /* A sits higher than B */
+#btnA { margin-bottom: 47px; }   /* A sits higher than B */
 
 button {
   font-family: var(--font);
@@ -57,7 +57,7 @@ button {
 /* D-pad: square navy pixel keys with white pixel arrows */
 #controls button {
   position: relative;
-  width: 64px; height: 64px;
+  width: 58px; height: 58px;
   font-size: 0;
   background: var(--navy);
   box-shadow: inset 3px 3px 0 var(--navy-hi), inset -3px -3px 0 var(--navy-lo), 0 0 0 3px #080b26;
@@ -65,7 +65,7 @@ button {
 }
 #controls button::after {
   content: ""; position: absolute; left: 50%; top: 50%;
-  width: 22px; height: 22px; background: #fff;
+  width: 20px; height: 20px; background: #fff;
   transform: translate(-50%, -50%);
 }
 #up::after    { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
@@ -80,8 +80,8 @@ button {
 
 /* A / B action keys */
 button.act {
-  width: 82px; height: 82px;
-  font-size: 36px; font-weight: 700;
+  width: 74px; height: 74px;
+  font-size: 32px; font-weight: 700;
   text-shadow: 3px 3px 0 rgba(0,0,0,.45);
 }
 #btnA {
@@ -96,8 +96,8 @@ button.act:active { transform: translate(3px, 3px); filter: brightness(.9); }
 
 /* BAG / SAVE */
 button.small {
-  width: auto; height: 38px; padding: 0 16px;
-  font-size: 17px; font-weight: 700; letter-spacing: 2px;
+  width: auto; height: 34px; padding: 0 14px;
+  font-size: 15px; font-weight: 700; letter-spacing: 2px;
   background: var(--navy);
   box-shadow: inset 3px 3px 0 var(--navy-hi), inset -3px -3px 0 var(--navy-lo), 0 0 0 3px #080b26;
 }
@@ -106,7 +106,7 @@ button.small:active { background: #3646a8; transform: translate(2px, 2px); }
   position: fixed;
   top: calc(10px + env(safe-area-inset-top, 0px));
   right: calc(14px + env(safe-area-inset-right, 0px));
-  z-index: 3; display: flex; gap: 14px;
+  z-index: 3; display: flex; gap: 12px;
 }
 
 /* ================= HOME SCREEN ================= */
@@ -122,8 +122,12 @@ button.small:active { background: #3646a8; transform: translate(2px, 2px); }
 body.home-open #home { display: flex; }
 body.home-open #controls, body.home-open #buttons, body.home-open #topbar { display: none; }
 
-/* painted scene (SVG). To use your own art instead, see the comment in the guide. */
-#home .scene { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; }
+/* pixel-art scene (drawn by the script in index.html, scaled up crisp) */
+#home canvas#homeArt {
+  position: absolute; inset: 0; width: 100%; height: 100%; max-width: none;
+  aspect-ratio: auto; object-fit: cover; object-position: center bottom;
+  image-rendering: pixelated; z-index: 0; background: #0b0f3a;
+}
 
 #home .stars i {
   position: absolute; width: 4px; height: 4px; background: #fff; z-index: 1;
@@ -183,13 +187,13 @@ body.home-open #controls, body.home-open #buttons, body.home-open #topbar { disp
 /* ---- MENU ---- */
 .menu {
   position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 12px;
-  width: min(86vw, 460px); margin-bottom: 4px;
+  width: min(72vw, 340px); margin-bottom: 4px;
 }
 .menu-row { display: flex; gap: 14px; width: 100%; }
 
 .pbtn {
-  flex: 1; height: 54px; padding: 0 8px;
-  font-size: clamp(15px, 4.6vh, 22px); font-weight: 700; letter-spacing: 2px;
+  flex: 1; height: 49px; padding: 0 8px;
+  font-size: clamp(14px, 4.1vh, 20px); font-weight: 700; letter-spacing: 2px;
   text-shadow: 2px 2px 0 rgba(0,0,0,.45);
 }
 .pbtn.green {
@@ -201,10 +205,10 @@ body.home-open #controls, body.home-open #buttons, body.home-open #topbar { disp
   box-shadow: inset 4px 4px 0 #8c909c, inset -4px -4px 0 #34363d, 0 0 0 4px #0a0a0c, 3px 5px 0 4px rgba(0,0,0,.45);
 }
 .pbtn:active:not(:disabled) { transform: translate(3px, 3px); filter: brightness(.92); }
-.pbtn:disabled { opacity: .45; }
+.pbtn:disabled { opacity: .75; filter: saturate(.6); }
 
 #seedInput {
-  width: 100%; height: 42px; box-sizing: border-box;
+  width: 100%; height: 38px; box-sizing: border-box;
   font-family: var(--font); font-size: 17px; letter-spacing: 2px; text-align: center;
   color: #ffe9a8; background: #11174f; border: none; border-radius: 0; outline: none;
   box-shadow: inset 3px 3px 0 #070a2a, 0 0 0 4px #04061a;
@@ -218,3 +222,6 @@ body.home-open #controls, body.home-open #buttons, body.home-open #topbar { disp
 @keyframes twinkle { 0%,100% { opacity: 1; } 50% { opacity: .15; } }
 @keyframes drift   { 0%,100% { transform: translate(0,0); opacity: .9; } 25% { transform: translate(14px,-18px); opacity: .3; }
                      50% { transform: translate(-8px,-30px); opacity: 1; } 75% { transform: translate(10px,-12px); opacity: .4; } }
+
+/* stars + fireflies fill the screen so they do not push the layout around */
+#home .stars, #home .flies { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
