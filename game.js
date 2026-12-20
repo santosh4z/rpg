@@ -25,7 +25,10 @@ const STEP_DIST = 36;   // distance per animation frame (smaller = faster legs)
 const WALK = [0, 1, 2, 1];                       // column order of a walk cycle
 const DIR_ROW = { down: 0, left: 1, right: 2, up: 3 };  // row of each direction
 const IDLE_FRAME = 1;   // middle column = standing
-const RUN_STRIDE = 95;  // distance per running pose (bigger = slower legs while running)
+const RUN_STRIDE = 70;                // distance per running pose (bigger = slower legs while running)
+const RUN_POSES = [0, 1, 2, 1];       // foot down, passing, other foot down, passing
+let runBlend = 0, runLeanLast = 0;    // eases the lean in and out so starting / stopping is smooth
+let playerAir = 0;                    // 0 = on the ground, 1 = top of the bounce (the shadow uses this)
 
 const sprite = new Image();
 sprite.ready = false;
@@ -56,32 +59,38 @@ function drawPlayer() {
   const row = DIR_ROW[player.dir];
   const running = player.moving && keys.run;
 
-  let col, bob = 0, lean = 0, sx = 1, sy = 1;
+  runBlend += ((running ? 1 : 0) - runBlend) * 0.22;
+  if (runBlend < 0.01) runBlend = 0;
+
+  let col, bob = 0, sx = 1, sy = 1, hop = 0;
   if (running) {
-    // Running: only the two wide stride poses, each one a hop (pushes off, flies, lands),
-    // with a forward lean and a stretch in the air. Speed is not changed, only the look.
-    const ph = player.dist / RUN_STRIDE;
-    const step = Math.floor(ph), fr = ph - step;
-    const hop = Math.sin(fr * Math.PI);              // 0 on the ground, 1 at the top of the hop
-    col = step % 2 === 0 ? 0 : 2;
-    bob = -hop * 13;
-    sy = 0.96 + 0.08 * hop;                          // squash when landing, stretch in the air
-    sx = 1.03 - 0.05 * hop;
-    if (player.dir === "right") lean = 0.2;          // lean into the run
-    else if (player.dir === "left") lean = -0.2;
-    else lean = (step % 2 === 0 ? -1 : 1) * 0.05;    // up / down: small sway side to side
+    // Running = a bounding stride: four poses (foot down, passing, other foot down, passing),
+    // one bounce per footstep, a forward lean, and a little squash and stretch.
+    // Every step covers more ground, so the legs move slower than the walk cycle.
+    const ph = player.dist / RUN_STRIDE;                       // 1 = one pose
+    hop = Math.abs(Math.sin(ph * Math.PI / 2));                // 0 = foot on the ground, 1 = top of the bounce
+    col = RUN_POSES[Math.floor(ph + 0.5) % 4];
+    bob = -hop * 10;
+    sy = 1 + (0.97 + 0.06 * hop - 1) * runBlend;               // squash on landing, stretch in the air
+    sx = 1 + (1.015 - 0.03 * hop - 1) * runBlend;
+    const sway = Math.cos(ph * Math.PI / 2);                   // +1 / -1 on each footfall
+    if (player.dir === "right") runLeanLast = 0.11 + 0.015 * hop;
+    else if (player.dir === "left") runLeanLast = -0.11 - 0.015 * hop;
+    else runLeanLast = 0.035 * sway;                           // up / down: sways with each step
   } else {
     col = player.moving ? WALK[Math.floor(player.dist / STEP_DIST) % WALK.length] : IDLE_FRAME;
     // Small up-down bounce while walking
     bob = player.moving ? -Math.abs(Math.sin(player.dist / STEP_DIST * Math.PI)) * 3 : 0;
   }
+  playerAir = hop;
+  const lean = runLeanLast * runBlend;
 
   // Feet sit at the bottom of the collision box
   const dx = Math.round(px - dw / 2);
   const dy = Math.round(py + player.r - SPRITE_H + bob);
 
   ctx.imageSmoothingEnabled = true;
-  if (running) {
+  if (runBlend > 0) {
     ctx.save();
     ctx.translate(Math.round(px), Math.round(py + player.r));   // pivot at the feet
     ctx.rotate(lean);
@@ -151,14 +160,22 @@ function tileAt(col, row) {
 
 // Trees only block their trunk (small box at the bottom of the tile),
 // not the whole tile. Change these numbers to resize it.
-const TRUNK_HALF_W = 12;    // half width of the trunk box
-const TRUNK_TOP = 56;       // trunk box starts this far down the tile
-const TRUNK_BOTTOM = 92;    // and ends here
+// The 5 tree pictures have different trunks, so every picture has its own collision box.
+// hw = half width of the trunk and roots, depth = how far the box reaches up from the roots.
+// (Numbers measured from trees.png. Make them bigger to make trees more solid.)
+const TRUNK_BOX = [
+  { hw: 32, depth: 28 },   // picture 0
+  { hw: 16, depth: 24 },   // picture 1 (thin trunk)
+  { hw: 44, depth: 30 },   // picture 2 (big roots)
+  { hw: 36, depth: 28 },   // picture 3
+  { hw: 16, depth: 24 },   // picture 4 (thin trunk)
+];
+const TRUNK_FOOT = 6;       // the roots end this far above the bottom of the picture
 
 // Only the player's FEET block (a small box), not the whole body. That lets you slip
 // between trunks and rocks and walk close to them. Bigger numbers = harder to fit through gaps.
-const COL_HALF_W = 15;      // half width of the feet box
-const COL_TOP = 12;         // the box starts this far below player.y ...
+const COL_HALF_W = 18;      // half width of the box (about as wide as the body)
+const COL_TOP = 2;          // the box starts this far below player.y (so it covers legs and hips) ...
 const COL_BOTTOM = 34;      // ... and ends here (the sprite's feet are at player.y + 34)
 
 function blocked(x, y) {
@@ -180,15 +197,19 @@ function blocked(x, y) {
       if (!(t.solid && t.sprite)) continue;
       const off = treeOffset(col, row);
       const cx = (col + 0.5) * TILE + off.x;
-      let left = cx - TRUNK_HALF_W, right = cx + TRUNK_HALF_W;
-      let top = row * TILE + TRUNK_TOP + off.y, bottom = row * TILE + TRUNK_BOTTOM + off.y;
+      const base = objectBaseY(row, col);
+      let left, right, top, bottom;
       if (t.sprite === "rock") {
         // rocks block about as wide as their base looks (small ones are small, big ones are big)
         const sp = SPRITES.rock, k = sizeFactor(sp, col, row);
         const w = sp.ready ? sp.fw * k : 50, h = sp.ready ? sp.fh * k : 40;
-        const base = objectBaseY(row, col);
-        left = cx - w * 0.30; right = cx + w * 0.30;
-        top = base - h * 0.32; bottom = base;
+        left = cx - w * 0.34; right = cx + w * 0.34;
+        top = base - h * 0.30; bottom = base;
+      } else {
+        // the real trunk of this tree's picture
+        const tb = TRUNK_BOX[pickFrame(SPRITES.tree, col, row)] || TRUNK_BOX[0];
+        left = cx - tb.hw; right = cx + tb.hw;
+        bottom = base - TRUNK_FOOT; top = bottom - tb.depth;
       }
       if (R > left && L < right && B > top && T < bottom) return true;
     }
@@ -315,13 +336,22 @@ const BAG_ROWS = 4;                        // 4 rows x 10 = 40 slots (row 1 = ho
 const SLOT_COUNT = SLOTS * BAG_ROWS;
 const STACK_MAX = 50;                      // one slot holds at most 50 of the same item
 
-// Items made by crafting (drawn with an emoji, because they have no picture file)
+// Items made by crafting. rope.png and axe.png (32 x 32) are the pictures;
+// the emoji is only used if a picture file is missing.
 const CRAFTED = {
   rope:  { label: "Rope",      icon: "🧵" },
-  torch: { label: "Torch",     icon: "🔥" },
   axe:   { label: "Stone Axe", icon: "🪓" },
+  torch: { label: "Torch",     icon: "🔥" },     // not craftable now, kept so old saves still load
   jam:   { label: "Berry Jam", icon: "🍯" },
 };
+const ITEM_ICONS = {};
+["rope", "axe"].forEach((k) => {
+  const im = new Image();
+  im.ready = false;
+  im.onload = () => { im.ready = true; };
+  im.src = k + ".png";
+  ITEM_ICONS[k] = im;
+});
 
 // Crafting recipes. Put the ingredients in any spot of the 2 x 2 grid.
 // Add your own lines here:  { out: "item", n: how many you get, in: ["a", "b"] }
@@ -332,7 +362,7 @@ const RECIPES = [
 
 let slots = new Array(SLOT_COUNT).fill(null);   // each slot: null or { kind, count }
 let craft = new Array(4).fill(null);            // the 2 x 2 crafting grid
-let held = null;                                // the stack you are carrying with your finger
+let pick = null;                                // the item you tapped first: { type: "slot" | "craft", i }
 let invOpen = false;
 let selSlot = 0;                                // selected hotbar slot (0 to 9)
 let invView = "bag";                            // "bag" or "recipes" (the two tabs)
@@ -378,7 +408,7 @@ function cleanStack(s) {
 function loadInventory(d) {
   slots = new Array(SLOT_COUNT).fill(null);
   craft = new Array(4).fill(null);
-  held = null;
+  pick = null;
   invOpen = false;
   if (Array.isArray(d.slots)) {
     for (let i = 0; i < SLOT_COUNT; i++) slots[i] = cleanStack(d.slots[i]);
@@ -400,15 +430,28 @@ function craftResult() {
   return null;
 }
 
+// How many more of this item fit in the bag
+function freeSpace(kind) {
+  let n = 0;
+  for (let i = 0; i < SLOT_COUNT; i++) {
+    const s = slots[i];
+    if (!s) n += STACK_MAX;
+    else if (s.kind === kind) n += STACK_MAX - s.count;
+  }
+  return n;
+}
+
+// Tapping the result slot puts the finished item straight into your bag
 function takeCraftResult() {
   const rec = craftResult();
   if (!rec) return;
-  if (held && (held.kind !== rec.out || held.count + rec.n > STACK_MAX)) { showToast("Hands full"); return; }
-  if (held) held.count += rec.n;
-  else held = { kind: rec.out, count: rec.n };
+  if (freeSpace(rec.out) < rec.n) { showToast("Bag full"); return; }
   for (let i = 0; i < 4; i++) {
     if (craft[i]) { craft[i].count--; if (craft[i].count <= 0) craft[i] = null; }
   }
+  addItem(rec.out, rec.n);
+  pick = null;
+  showToast("Crafted " + itemLabel(rec.out));
 }
 
 /* ---------- open / close ---------- */
@@ -416,15 +459,11 @@ function takeCraftResult() {
 function toggleInventory() {
   if (state !== "play") return;
   if (invOpen) closeInventory();
-  else { invOpen = true; invView = "bag"; recipePage = 0; stopMoving(); }
+  else { invOpen = true; invView = "bag"; recipePage = 0; pick = null; stopMoving(); }
 }
 
 function closeInventory() {
-  if (held) {
-    const left = addItem(held.kind, held.count);
-    if (left > 0) { held.count = left; showToast("Bag full - make room"); return; }
-    held = null;
-  }
+  pick = null;
   for (let i = 0; i < 4; i++) {
     const c = craft[i];
     if (!c) continue;
@@ -474,45 +513,51 @@ function invRects() {
 
 /* ---------- touching ---------- */
 
-function clickSlot(arr, i) {
-  const s = arr[i];
-  if (!held) { if (s) { held = s; arr[i] = null; } return; }      // pick the stack up
-  if (!s) { arr[i] = held; held = null; return; }                 // put it down
-  if (s.kind === held.kind) {                                     // merge (max 50)
-    const m = Math.min(STACK_MAX - s.count, held.count);
-    s.count += m; held.count -= m;
-    if (held.count <= 0) held = null;
+// Tap an item (it stays where it is and lights up), then tap another slot:
+//   empty slot  -> the item moves there
+//   filled slot -> the two items swap (same kind of item = they merge, max 50)
+// The crafting cells take ONE item per tap, so a stack of 5 fiber can make 5 ropes.
+function tapCell(type, i) {
+  const arr = type === "slot" ? slots : craft;
+  const here = arr[i];
+
+  if (!pick) { if (here) pick = { type, i }; return; }                 // 1st tap: choose an item
+  if (pick.type === type && pick.i === i) { pick = null; return; }     // tap it again: let go
+
+  const srcArr = pick.type === "slot" ? slots : craft;
+  const src = srcArr[pick.i];
+  if (!src) { pick = here ? { type, i } : null; return; }
+
+  if (type === "craft") {
+    if (!here) { arr[i] = { kind: src.kind, count: 1 }; src.count--; }
+    else if (here.kind === src.kind && here.count < STACK_MAX) { here.count++; src.count--; }
+    else if (src.count === 1) { arr[i] = src; srcArr[pick.i] = here; }          // swap single items
+    else { showToast("That cell holds something else"); return; }
+    if (srcArr[pick.i] && srcArr[pick.i].count <= 0) srcArr[pick.i] = null;
+    if (!srcArr[pick.i]) pick = null;      // used up; otherwise it stays lit for the next cell
     return;
   }
-  arr[i] = held; held = s;                                        // swap
-}
 
-// Crafting cells take ONE item at a time, so a stack of 5 fiber makes 5 ropes
-function clickCraft(i) {
-  const s = craft[i];
-  if (!held) { if (s) { held = s; craft[i] = null; } return; }
-  if (!s) {
-    craft[i] = { kind: held.kind, count: 1 };
-    if (--held.count <= 0) held = null;
-  } else if (s.kind === held.kind && s.count < STACK_MAX) {
-    s.count++;
-    if (--held.count <= 0) held = null;
-  } else if (held.count === 1) { craft[i] = held; held = s; }
-  else showToast("Put your stack down first");
+  if (!here) { arr[i] = src; srcArr[pick.i] = null; }                           // move
+  else if (here.kind === src.kind) {                                            // merge
+    const m = Math.min(STACK_MAX - here.count, src.count);
+    here.count += m; src.count -= m;
+    if (src.count <= 0) srcArr[pick.i] = null;
+  } else { arr[i] = src; srcArr[pick.i] = here; }                               // swap
+  pick = null;
 }
 
 function invTap(x, y) {
   for (const r of invRects()) {
     if (x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h) continue;
     if (r.type === "close") closeInventory();
-    else if (r.type === "tab") invView = r.i === 0 ? "bag" : "recipes";
+    else if (r.type === "tab") { invView = r.i === 0 ? "bag" : "recipes"; pick = null; }
     else if (r.type === "page") {
       const pages = Math.ceil(RECIPES.length / RPP);
       recipePage = Math.max(0, Math.min(pages - 1, recipePage + r.i));
     }
     else if (r.type === "out") takeCraftResult();
-    else if (r.type === "craft") clickCraft(r.i);
-    else clickSlot(slots, r.i);
+    else tapCell(r.type, r.i);
     return;
   }
 }
@@ -560,6 +605,10 @@ function drawStack(s, x, y) {
       ctx.drawImage(k.image, 0, 0, k.fw, k.fh,
         Math.round(x + (SLOT - dw) / 2), Math.round(y + (SLOT - dh) / 2), Math.round(dw), Math.round(dh));
     }
+  } else if (ITEM_ICONS[s.kind] && ITEM_ICONS[s.kind].ready) {
+    const z = 48;                                    // 32 x 32 art drawn 1.5x, kept sharp
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(ITEM_ICONS[s.kind], Math.round(x + (SLOT - z) / 2), Math.round(y + (SLOT - z) / 2 - 1), z, z);
   } else if (CRAFTED[s.kind]) {
     ctx.font = "34px sans-serif";
     ctx.textAlign = "center";
@@ -647,6 +696,7 @@ function drawRecipes(L) {
 
 function drawInventory() {
   const L = invLayout();
+  if (pick && !(pick.type === "slot" ? slots : craft)[pick.i]) pick = null;   // its item was used up
   ctx.fillStyle = "rgba(0,0,0,0.5)";
   ctx.fillRect(0, 0, VW, VH);
 
@@ -665,12 +715,26 @@ function drawInventory() {
   ctx.fillText("BACKPACK", L.gx, L.py + L.PAD + 30);
 
   if (invView === "bag") {
-    // short hint where the recipe list used to be
-    ctx.font = "bold 20px 'Courier New', monospace";
+    // left of the crafting grid: what to do next
+    const ps = pick && (pick.type === "slot" ? slots : craft)[pick.i];
+    ctx.font = "bold 19px 'Courier New', monospace";
+    if (ps) {
+      ctx.fillStyle = "#6fe3ff";
+      ctx.fillText("SELECTED", L.gx, L.cy + 30);
+      ctx.fillStyle = "#fff";
+      ctx.fillText(itemLabel(ps.kind) + (ps.count > 1 ? " x" + ps.count : ""), L.gx, L.cy + 58);
+      ctx.fillStyle = "#9fb0c8";
+      ctx.font = "17px 'Courier New', monospace";
+      ctx.fillText("Tap a slot: empty", L.gx, L.cy + 88);
+      ctx.fillText("= move, full = swap", L.gx, L.cy + 108);
+    } else {
+      ctx.fillStyle = "#9fb0c8";
+      ctx.fillText("Tap an item,", L.gx, L.cy + 40);
+      ctx.fillText("then tap a slot", L.gx, L.cy + 66);
+      ctx.font = "17px 'Courier New', monospace";
+      ctx.fillText("to move or swap", L.gx, L.cy + 92);
+    }
     ctx.fillStyle = "#9fb0c8";
-    ctx.fillText("Tap RECIPES", L.gx, L.cy + 40);
-    ctx.fillText("to see what", L.gx, L.cy + 66);
-    ctx.fillText("you can make", L.gx, L.cy + 92);
     ctx.font = "bold 14px 'Courier New', monospace";
     ctx.fillText("CRAFTING 2x2", L.cx, L.cy - 6);
     // thin line between the bag rows and the hotbar row
@@ -683,8 +747,9 @@ function drawInventory() {
   // slots, crafting cells, result, tabs, buttons
   const res = craftResult();
   for (const r of invRects()) {
-    if (r.type === "slot") drawSlotBox(r.x, r.y, slots[r.i], r.i === selSlot);
-    else if (r.type === "craft") drawSlotBox(r.x, r.y, craft[r.i], false);
+    const lit = pick && pick.type === r.type && pick.i === r.i;
+    if (r.type === "slot") drawSlotBox(r.x, r.y, slots[r.i], lit ? "#6fe3ff" : r.i === selSlot);
+    else if (r.type === "craft") drawSlotBox(r.x, r.y, craft[r.i], lit ? "#6fe3ff" : false);
     else if (r.type === "out") {
       ctx.fillStyle = "#cfd8e8";
       ctx.font = "bold 34px 'Courier New', monospace";
@@ -714,17 +779,6 @@ function drawInventory() {
       ctx.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + size * 0.35);
       ctx.textAlign = "start";
     }
-  }
-
-  // the stack you are carrying
-  if (held) {
-    const hx = L.px + L.pw - L.PAD - 42 - 18 - SLOT, hy = L.py + 4;
-    ctx.font = "bold 16px 'Courier New', monospace";
-    ctx.fillStyle = "#ffe27a";
-    ctx.textAlign = "right";
-    ctx.fillText("HOLDING", hx - 8, hy + SLOT / 2 + 5);
-    ctx.textAlign = "start";
-    drawSlotBox(hx, hy, held, true);
   }
 }
 
@@ -1186,7 +1240,6 @@ function getSaveData() {
     dir: player.dir,
     slots: slots,
     craft: craft,
-    held: held,
     sel: selSlot,
     taken: Array.from(taken),
     time: gameTime,
@@ -1469,13 +1522,14 @@ fxCompute();
 let fxParts = [];      // dust puffs
 let fxPrints = [];     // footprints
 let fxPhase = null;
-let fxStepAcc = 0, fxStepSide = 1;
+let fxStepAcc = 0, fxStepSide = 1, fxRunContact = 0;
 
 function fxReset() {
   fxParts = [];
   fxPrints = [];
   fxPhase = null;
   fxStepAcc = 0;
+  fxRunContact = 0;
   fxCompute();
 }
 
@@ -1512,10 +1566,17 @@ function fxUpdate(dt) {
 
 // Called every frame with the distance walked: footprints + small dust at the feet
 function fxStep(moved) {
-  if (!moved) { fxStepAcc = STEP_DIST * 0.5; return; }
-  fxStepAcc += moved;
-  if (fxStepAcc < STEP_DIST) return;
-  fxStepAcc -= STEP_DIST;
+  if (!moved) { fxStepAcc = STEP_DIST * 0.5; fxRunContact = 0; return; }
+  if (keys.run) {
+    // Running: one footfall each time a foot hits the ground (in time with the animation)
+    const c = Math.floor(player.dist / (RUN_STRIDE * 2));
+    if (c === fxRunContact) return;
+    fxRunContact = c;
+  } else {
+    fxStepAcc += moved;
+    if (fxStepAcc < STEP_DIST) return;
+    fxStepAcc -= STEP_DIST;
+  }
   fxStepSide = -fxStepSide;
 
   const vert = player.dir === "up" || player.dir === "down";
@@ -1543,7 +1604,7 @@ function fxStep(moved) {
   // Dust: low, flat puffs at the heels. Walking = one tiny puff, running = a few.
   // They are drawn UNDER the player (see fxGround), so they never cover the body.
   const back = player.dir === "right" ? -1 : player.dir === "left" ? 1 : 0;
-  const n = keys.run ? 3 : 1;
+  const n = keys.run ? 2 : 1;
   for (let i = 0; i < n; i++) {
     fxParts.push({
       x: player.x + back * 12 + fxRnd(-9, 9),
@@ -1645,8 +1706,9 @@ function fxGround() {
   // Player
   const px = player.x - camera.x, feet = player.y + player.r - camera.y;
   if (!feetInWater()) {
-    fxBlob(px + S * L * 10, feet - 3, 26 + 6 * L, 10, A * 1.8);
-    fxBlob(px + S * L * 4, feet - 3, 15, 5.5, A * 1.5);
+    const sh = 1 - 0.18 * playerAir, sa = 1 - 0.35 * playerAir;      // smaller and lighter in the air
+    fxBlob(px + S * L * 10, feet - 3, (26 + 6 * L) * sh, 10 * sh, A * 1.8 * sa);
+    fxBlob(px + S * L * 4, feet - 3, 15 * sh, 5.5 * sh, A * 1.5 * sa);
   }
 
   ctx.imageSmoothingEnabled = false;
