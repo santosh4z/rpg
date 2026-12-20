@@ -1,12 +1,12 @@
 {
-  "name": "My RPG",
-  "short_name": "My RPG",
+  "name": "Moonvale",
+  "short_name": "Moonvale",
   "start_url": "./index.html",
   "scope": "./",
   "display": "fullscreen",
   "orientation": "landscape",
-  "background_color": "#111111",
-  "theme_color": "#111111",
+  "background_color": "#0b0f3a",
+  "theme_color": "#0b0f3a",
   "icons": [
     {
       "src": "icon.svg",
