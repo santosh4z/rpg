@@ -159,4 +159,125 @@ function lattice(fn, ox, oy, n, step) {
   return a;
 }
 
-function latAt(a, n, ox
+// Smooth (bilinear) lookup in a lattice made by lattice()
+function latAt(a, n, ox, oy, step, x, y) {
+  const fx = (x - ox) / step, fy = (y - oy) / step;
+  let i = Math.floor(fx), j = Math.floor(fy);
+  if (i < 0) i = 0; else if (i > n - 2) i = n - 2;
+  if (j < 0) j = 0; else if (j > n - 2) j = n - 2;
+  const tx = fx - i, ty = fy - j, p = j * n + i;
+  const top = a[p] + (a[p + 1] - a[p]) * tx;
+  const bot = a[p + n] + (a[p + n + 1] - a[p + n]) * tx;
+  return top + (bot - top) * ty;
+}
+
+/* ---------- build one 16 x 16 chunk (returns a string of 256 tile letters) ---------- */
+function makeChunk(cx, cy) {
+  const S = World.salt;
+  const x0 = cx * CHUNK, y0 = cy * CHUNK;
+  const P = CHUNK + 2;                         // 1 tile margin around the chunk (for shore bushes)
+  const step = 4, n = 6, ox = x0 - 2, oy = y0 - 2;   // lattice covers x0-2 .. x0+18
+  const hA = lattice(fieldHeight, ox, oy, n, step);
+  const wxA = lattice(fieldWarpX, ox, oy, n, step);
+  const wyA = lattice(fieldWarpY, ox, oy, n, step);
+  const wmA = lattice(fieldWidth, ox, oy, n, step);
+  const spA = lattice(fieldSpring, ox, oy, n, step);
+
+  // water map with margin
+  const water = new Uint8Array(P * P);
+  for (let j = 0; j < P; j++) {
+    for (let i = 0; i < P; i++) {
+      const x = x0 + i - 1, y = y0 + j - 1;
+      if (x < 0 || y < 0 || x >= WORLD_TILES || y >= WORLD_TILES) { water[j * P + i] = 1; continue; }
+      const e = latAt(hA, n, ox, oy, step, x, y);
+      let w = e < GEN.seaLevel;
+      if (!w) {
+        w = riverHere(x, y, e,
+          latAt(wxA, n, ox, oy, step, x, y), latAt(wyA, n, ox, oy, step, x, y),
+          latAt(wmA, n, ox, oy, step, x, y), latAt(spA, n, ox, oy, step, x, y));
+      }
+      water[j * P + i] = w ? 1 : 0;
+    }
+  }
+
+  const sp = World.spawn, clear = GEN.spawnClear;
+  const out = new Array(CHUNK * CHUNK);
+  for (let ty = 0; ty < CHUNK; ty++) {
+    for (let tx = 0; tx < CHUNK; tx++) {
+      const x = x0 + tx, y = y0 + ty, wi = (ty + 1) * P + (tx + 1);
+      let ch = ".";
+      if (x >= WORLD_TILES || y >= WORLD_TILES) ch = "~";
+      else if (water[wi]) ch = "~";
+      else if (sp && Math.abs(x - sp.c) <= clear && Math.abs(y - sp.r) <= clear) ch = ".";
+      else {
+        const forest = smoothStep(0.45, 0.70, fbm(x / GEN.forestScale, y / GEN.forestScale, S[2], 3));
+        const shore = water[wi - 1] || water[wi + 1] || water[wi - P] || water[wi + P];
+        const treeP = GEN.treeBase + GEN.treeForest * forest;
+        const bushP = GEN.bushBase + GEN.bushForest * forest + (shore ? GEN.bushShore : 0);
+        if (!shore && noiseHash(x, y, S[3]) < treeP) ch = "T";
+        else if (noiseHash(x, y, S[4]) < bushP) ch = "#";
+      }
+      out[ty * CHUNK + tx] = ch;
+    }
+  }
+
+  // a few rocks per chunk, on free grass
+  const rockCount = GEN.rocksMin + Math.floor(noiseHash(cx, cy, S[5]) * (GEN.rocksMax - GEN.rocksMin + 1));
+  for (let k = 0, placed = 0; k < 12 && placed < rockCount; k++) {
+    const rx = Math.floor(noiseHash(cx * 31 + k, cy, S[10]) * CHUNK);
+    const ry = Math.floor(noiseHash(cx, cy * 31 + k, S[10] ^ 0x5bd1e995) * CHUNK);
+    const x = x0 + rx, y = y0 + ry;
+    if (sp && Math.abs(x - sp.c) <= clear + 1 && Math.abs(y - sp.r) <= clear + 1) continue;
+    if (out[ry * CHUNK + rx] === ".") { out[ry * CHUNK + rx] = "R"; placed++; }
+  }
+  return out.join("");
+}
+
+function getChunk(cx, cy) {
+  const key = cy * WORLD_CHUNKS + cx;
+  if (key === World.lastKey) return World.last;
+  let ch = World.chunks.get(key);
+  if (!ch) { ch = makeChunk(cx, cy); World.chunks.set(key, ch); }
+  World.lastKey = key;
+  World.last = ch;
+  return ch;
+}
+
+// The letter at a tile. (Declared with "function" because wood.js wraps it.)
+function getCh(c, r) {
+  if (c < 0 || r < 0 || c >= WORLD_TILES || r >= WORLD_TILES) return "";
+  return getChunk(c >> CHUNK_SHIFT, r >> CHUNK_SHIFT).charAt(((r & CHUNK_MASK) << CHUNK_SHIFT) | (c & CHUNK_MASK));
+}
+
+/* ---------- spawn: dry land as close to the middle of the world as possible ---------- */
+function findSpawn() {
+  const half = WORLD_TILES >> 1, R = GEN.spawnClear + 1, stride = 3;
+  const dry = (x, y) => {
+    for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) if (genIsWater(x + i, y + j)) return false;
+    return true;
+  };
+  for (let d = 0; d < 450; d += stride) {
+    for (let dy = -d; dy <= d; dy += stride) {
+      for (let dx = -d; dx <= d; dx += stride) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== d) continue;
+        if (dry(half + dx, half + dy)) return { c: half + dx, r: half + dy };
+      }
+    }
+  }
+  return { c: half, r: half };
+}
+
+// Make (or rebuild) the world for a seed. Returns the spawn tile {c, r}.
+function createWorld(text) {
+  setWorldSeed(text);          // looked up at call time, so wood.js's wrapped version runs too
+  World.spawn = findSpawn();
+  World.chunks.clear();
+  World.lastKey = -1;
+  World.last = null;
+  return World.spawn;
+}
+
+// Same seed = same world (used when loading a save)
+function loadWorld(text) {
+  return createWorld(text);
+}
