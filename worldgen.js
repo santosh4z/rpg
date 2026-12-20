@@ -238,7 +238,7 @@ function buildChunk(cx, cy) {
   // Water map. It has a border of M tiles, so shore checks and the tiny-pond check
   // give the same answer on both sides of a chunk edge.
   const POND = Math.max(0, Math.min(10, GEN.minPond | 0));
-  const M = POND + 1;
+  const M = POND + 6;
   const P = CHUNK + 2 * M;
   const water = new Uint8Array(P * P), known = new Uint8Array(P * P);
 
