@@ -444,16 +444,23 @@ function freeSpace(kind) {
 }
 
 // Tapping the result slot puts the finished item straight into your bag
+// How many times the recipe can be made with what is in the grid and fits in the bag
+function craftTimes(rec) {
+  const most = Math.min(...craft.filter(Boolean).map((c) => c.count));
+  return Math.min(most, Math.floor(freeSpace(rec.out) / rec.n));
+}
 function takeCraftResult() {
   const rec = craftResult();
   if (!rec) return;
-  if (freeSpace(rec.out) < rec.n) { showToast("Bag full"); return; }
+  const times = craftTimes(rec);
+  if (times < 1) { showToast("Bag full"); return; }
   for (let i = 0; i < 9; i++) {
-    if (craft[i]) { craft[i].count--; if (craft[i].count <= 0) craft[i] = null; }
+    if (craft[i]) { craft[i].count -= times; if (craft[i].count <= 0) craft[i] = null; }
   }
-  addItem(rec.out, rec.n);
+  let todo = rec.n * times;
+  addItem(rec.out, todo);
   pick = null;
-  showToast("Crafted " + itemLabel(rec.out));
+  showToast("Crafted " + todo + " " + itemLabel(rec.out));
 }
 
 /* ---------- open / close ---------- */
@@ -533,14 +540,27 @@ function tapCell(type, i) {
   if (!src) { pick = here ? { type, i } : null; return; }
 
   if (type === "craft") {
-    if (!here) { arr[i] = { kind: src.kind, count: 1 }; src.count--; }
-    else if (here.kind === src.kind && here.count < STACK_MAX) { here.count++; src.count--; }
-    else if (src.count === 1) { arr[i] = src; srcArr[pick.i] = here; }          // swap single items
-    else { showToast("That cell holds something else"); return; }
-    if (srcArr[pick.i] && srcArr[pick.i].count <= 0) srcArr[pick.i] = null;
-    if (!srcArr[pick.i]) pick = null;      // used up; otherwise it stays lit for the next cell
+    if (here && here.kind !== src.kind) { arr[i] = src; srcArr[pick.i] = here; pick = null; return; }
+    // Move the WHOLE stack in, shared evenly between the cells that hold this item
+    const cells = [];
+    for (let k = 0; k < 9; k++) if (k === i || (craft[k] && craft[k].kind === src.kind)) cells.push(k);
+    let total = cells.reduce((n, k) => n + (craft[k] ? craft[k].count : 0), 0);
+    if (pick.type === "slot") total += src.count;
+    if (total < cells.length) { showToast("Not enough to split"); return; }
+    const each = Math.floor(total / cells.length);
+    let extra = total % cells.length, left = 0;
+    cells.forEach((k) => {
+      const want = each + (extra-- > 0 ? 1 : 0);
+      craft[k] = { kind: src.kind, count: Math.min(want, STACK_MAX) };
+      left += want - craft[k].count;
+    });
+    if (pick.type === "slot") slots[pick.i] = left ? { kind: src.kind, count: left } : null;
+    pick = { type: "craft", i };       // stays lit: tap more empty cells to split it
     return;
   }
+
+  // picked from crafting, then tapped a different item in the bag: just select that one
+  if (pick.type === "craft" && here && here.kind !== src.kind) { pick = { type, i }; return; }
 
   if (!here) { arr[i] = src; srcArr[pick.i] = null; }                           // move
   else if (here.kind === src.kind) {                                            // merge
@@ -760,7 +780,7 @@ function drawInventory() {
       ctx.textAlign = "center";
       ctx.fillText("▶", r.x - 34, r.y + SLOT / 2 + 12);
       ctx.textAlign = "start";
-      drawSlotBox(r.x, r.y, res ? { kind: res.out, count: res.n } : null, !!res);
+      drawSlotBox(r.x, r.y, res ? { kind: res.out, count: res.n * Math.max(1, craftTimes(res)) } : null, !!res);
     } else {
       let label = "X", fill = "rgba(160,40,40,0.9)", size = 28;
       if (r.type === "tab") {
@@ -786,12 +806,44 @@ function drawInventory() {
   }
 }
 
+const stats = { hp: 10, hunger: 10, water: 10 };   // 0 to 10 each
+const BAR_ART = {
+  hp:     { color: "#e53935", shine: "#ff9a9a", rows: ["0110110", "1111111", "1111111", "0111110", "0011100", "0001000"] },
+  hunger: { color: "#c9772e", shine: "#f2b56b", rows: ["0011110", "0111111", "0111111", "0011110", "0110000", "1100000"] },
+  water:  { color: "#2f9be0", shine: "#a5dcff", rows: ["0001000", "0011100", "0111110", "1111111", "1111111", "0111110"] },
+};
+function drawBar(name, x, y) {
+  const a = BAR_ART[name], P = 3;
+  for (let n = 0; n < 10; n++) {
+    const ix = Math.round(x + n * 25);
+    a.rows.forEach((row, ry) => {
+      for (let rx = 0; rx < 7; rx++) {
+        if (row[rx] !== "1") continue;
+        ctx.fillStyle = "#000";
+        ctx.fillRect(ix + rx * P - 2, y + ry * P - 2, P + 4, P + 4);
+      }
+    });
+    a.rows.forEach((row, ry) => {
+      for (let rx = 0; rx < 7; rx++) {
+        if (row[rx] !== "1") continue;
+        ctx.fillStyle = n < stats[name] ? (ry === 1 && rx === 2 ? a.shine : a.color) : "#3a3a42";
+        ctx.fillRect(ix + rx * P, y + ry * P, P, P);
+      }
+    });
+  }
+}
+
 function drawHud() {
   if (invOpen) { drawInventory(); return; }
   for (let i = 0; i < SLOTS; i++) {
     const r = hotbarRect(i);
     drawSlotBox(r.x, r.y, slots[i], i === selSlot);
   }
+  const left = hotbarRect(0).x + 2, right = hotbarRect(SLOTS - 1).x + SLOT - 248;
+  const y = hotbarRect(0).y - 28;
+  drawBar("hp", left, y);
+  drawBar("hunger", right, y);
+  drawBar("water", right, y - 28);
 }
 
 /* ================= A BUTTON (interact) ================= */
@@ -827,7 +879,7 @@ function drawToast() {
   ctx.font = "bold 34px sans-serif";
   const w = ctx.measureText(toast.text).width + 48;
   const h = 62;
-  const x = (VW - w) / 2, y = VH - h - 100;
+  const x = (VW - w) / 2, y = VH - h - 170;
   ctx.fillStyle = "rgba(0, 0, 0, 0.7)";
   ctx.beginPath();
   if (ctx.roundRect) ctx.roundRect(x, y, w, h, 14);
@@ -1249,6 +1301,7 @@ function getSaveData() {
     time: gameTime,
     day: dayCount,
     seed: World.seedText,
+    stats: Object.assign({}, stats),
     savedAt: Date.now(),
   };
 }
@@ -1261,6 +1314,7 @@ function applySaveData(d) {
   dayCount = d.day || 1;
   taken = new Set(d.taken || []);
   gameTime = d.time || 0;
+  Object.assign(stats, { hp: 10, hunger: 10, water: 10 }, d.stats);
   fxReset();
   resetSmooth();
   player.moving = false;
