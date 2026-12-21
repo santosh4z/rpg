@@ -54,11 +54,34 @@ jobs:
         run: |
           sed -i 's/<activity/<activity android:screenOrientation="landscape"/' android/app/src/main/AndroidManifest.xml
 
+      - name: Use a Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle <<'EOF'
+          def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+          def swap = { repos ->
+              repos.all { r ->
+                  if (r instanceof MavenArtifactRepository && r.url.toString().startsWith("https://repo.maven.apache.org")) {
+                      r.url = mirror
+                  }
+              }
+          }
+          allprojects {
+              swap(buildscript.repositories)
+              swap(repositories)
+          }
+          EOF
+
       - name: Build APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          for i in 1 2 3; do
+            ./gradlew assembleDebug && exit 0
+            echo "Build failed, trying again in 60 seconds..."
+            sleep 60
+          done
+          exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
