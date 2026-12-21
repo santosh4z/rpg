@@ -174,7 +174,7 @@ const TRUNK_FOOT = 6;       // the roots end this far above the bottom of the pi
 
 // Only the player's FEET block (a small box), not the whole body. That lets you slip
 // between trunks and rocks and walk close to them. Bigger numbers = harder to fit through gaps.
-const COL_HALF_W = 18;      // half width of the box (about as wide as the body)
+const COL_HALF_W = 15;      // half width of the box (about as wide as the body)
 const COL_TOP = 2;          // the box starts this far below player.y (so it covers legs and hips) ...
 const COL_BOTTOM = 34;      // ... and ends here (the sprite's feet are at player.y + 34)
 
@@ -361,7 +361,8 @@ const RECIPES = [
 ];
 
 let slots = new Array(SLOT_COUNT).fill(null);   // each slot: null or { kind, count }
-let craft = new Array(4).fill(null);            // the 2 x 2 crafting grid
+let atTable = false;                            // true = using a crafting table (3 x 3)
+let craft = new Array(9).fill(null);            // the 2 x 2 crafting grid
 let pick = null;                                // the item you tapped first: { type: "slot" | "craft", i }
 let invOpen = false;
 let selSlot = 0;                                // selected hotbar slot (0 to 9)
@@ -407,7 +408,8 @@ function cleanStack(s) {
 // Used when loading a save (new saves have slots, old saves only had inv counts)
 function loadInventory(d) {
   slots = new Array(SLOT_COUNT).fill(null);
-  craft = new Array(4).fill(null);
+  craft = new Array(9).fill(null);
+  atTable = false;
   pick = null;
   invOpen = false;
   if (Array.isArray(d.slots)) {
@@ -415,7 +417,7 @@ function loadInventory(d) {
   } else if (d.inv) {
     Object.keys(d.inv).forEach((k) => { if (isItemKind(k) && d.inv[k] > 0) addItem(k, d.inv[k]); });
   }
-  if (Array.isArray(d.craft)) for (let i = 0; i < 4; i++) craft[i] = cleanStack(d.craft[i]);
+  if (Array.isArray(d.craft)) for (let i = 0; i < 9; i++) craft[i] = cleanStack(d.craft[i]);
   const h = cleanStack(d.held);
   if (h) addItem(h.kind, h.count);
   selSlot = Math.max(0, Math.min(SLOTS - 1, d.sel | 0));
@@ -446,7 +448,7 @@ function takeCraftResult() {
   const rec = craftResult();
   if (!rec) return;
   if (freeSpace(rec.out) < rec.n) { showToast("Bag full"); return; }
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 9; i++) {
     if (craft[i]) { craft[i].count--; if (craft[i].count <= 0) craft[i] = null; }
   }
   addItem(rec.out, rec.n);
@@ -464,13 +466,14 @@ function toggleInventory() {
 
 function closeInventory() {
   pick = null;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 9; i++) {
     const c = craft[i];
     if (!c) continue;
     const left = addItem(c.kind, c.count);
     if (left === 0) craft[i] = null; else c.count = left;
   }
   invOpen = false;
+  atTable = false;
 }
 
 /* ---------- layout (shared by drawing and touching) ---------- */
@@ -478,7 +481,8 @@ function closeInventory() {
 function invLayout() {
   const PAD = 22, TITLE = 46, STEP = SLOT + SLOT_GAP;
   const gw = SLOTS * SLOT + (SLOTS - 1) * SLOT_GAP;
-  const craftH = 2 * SLOT + SLOT_GAP;
+  const cols = atTable ? 3 : 2;
+  const craftH = cols * SLOT + (cols - 1) * SLOT_GAP;
   const pw = gw + PAD * 2;
   const ph = PAD + TITLE + craftH + 20 + (3 * SLOT + 2 * SLOT_GAP) + 16 + SLOT + PAD;
   const px = Math.round((VW - pw) / 2), py = Math.round((VH - ph) / 2) - 10;
@@ -486,7 +490,7 @@ function invLayout() {
   const my = cy + craftH + 20;
   const hy = my + 3 * SLOT + 2 * SLOT_GAP + 16;
   const cx = gx + 4 * STEP;                       // crafting grid x
-  return { px, py, pw, ph, gx, cy, my, hy, cx, craftH, STEP, PAD };
+  return { px, py, pw, ph, gx, cy, my, hy, cx, craftH, STEP, PAD, cols };
 }
 
 function invRects() {
@@ -506,8 +510,8 @@ function invRects() {
   for (let c = 0; c < SLOTS; c++) R("slot", c, L.gx + c * L.STEP, L.hy);                       // hotbar row
   for (let r = 0; r < 3; r++) for (let c = 0; c < SLOTS; c++)
     R("slot", SLOTS + r * SLOTS + c, L.gx + c * L.STEP, L.my + r * L.STEP);                  // bag rows
-  for (let k = 0; k < 4; k++) R("craft", k, L.cx + (k % 2) * L.STEP, L.cy + (k >> 1) * L.STEP);
-  R("out", 0, L.cx + 2 * L.STEP + 56, L.cy + (L.craftH - SLOT) / 2);
+  for (let k = 0; k < L.cols * L.cols; k++) R("craft", k, L.cx + (k % L.cols) * L.STEP, L.cy + Math.floor(k / L.cols) * L.STEP);
+  R("out", 0, L.cx + L.cols * L.STEP + 56, L.cy + (L.craftH - SLOT) / 2);
   return out;
 }
 
@@ -736,7 +740,7 @@ function drawInventory() {
     }
     ctx.fillStyle = "#9fb0c8";
     ctx.font = "bold 14px 'Courier New', monospace";
-    ctx.fillText("CRAFTING 2x2", L.cx, L.cy - 6);
+    ctx.fillText(atTable ? "CRAFTING TABLE 3x3" : "CRAFTING 2x2", L.cx, L.cy - 6);
     // thin line between the bag rows and the hotbar row
     ctx.fillStyle = "rgba(255,255,255,0.2)";
     ctx.fillRect(L.gx, L.hy - 9, L.pw - L.PAD * 2, 2);
@@ -1369,6 +1373,20 @@ function update() {
   } else {
     if (!blocked(player.x + dx, player.y)) player.x += dx;
     if (!blocked(player.x, player.y + dy)) player.y += dy;
+
+    // Door helper: if you bump the edge of a doorway or gap, slide into it
+    const stuckX = dx && !dy && player.x === oldX, stuckY = dy && !dx && player.y === oldY;
+    if (stuckX || stuckY) {
+      search: for (let n = 2; n <= 30; n += 2) {
+        for (const side of [-1, 1]) {
+          const ox = stuckY ? side : 0, oy = stuckX ? side : 0, step = Math.min(n, sp);
+          if (!blocked(player.x + ox * n + dx, player.y + oy * n + dy) && !blocked(player.x + ox * step, player.y + oy * step)) {
+            player.x += ox * step; player.y += oy * step;
+            break search;
+          }
+        }
+      }
+    }
   }
   player.x = Math.max(0, Math.min(world.w, player.x));
   player.y = Math.max(0, Math.min(world.h, player.y));
