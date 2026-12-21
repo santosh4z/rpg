@@ -1,7 +1,29 @@
-/* WOOD: axe, logs, planks. Loaded after game.js. */
-const CHOP_HITS = 4, CHOP_REACH = 80, SWING_MS = 440, HIT_AT = 0.56, FALL_MS = 1000;
-const HALF_W = TILE, HALF_H = TILE / 2;
+/* ================= WOOD v2: axe, logs, planks =================
+   - Select the Stone Axe, face a tree, press A -> chop. Bigger trees take more hits.
+   - Logs slide to you. 1 Log -> 2 Planks (recipes).
+   - Select a Log or Plank: A places a square block in front of you,
+     or TAP the ground (within reach) to place it exactly where you tap.
+   - Placed blocks only come back with the AXE (face the block, press A).
+   - Every item you select is shown in the player's hand.
+   Loaded after game.js (index.html). */
 
+/* ---------- tuning numbers ---------- */
+const SWING_MS = 440;          // length of one axe swing
+const HIT_AT = 0.56;           // the axe touches at this point of the swing (0..1)
+const FALL_MS = 1000;          // how long a tree takes to fall
+const CHOP_REACH = 80;         // how far from the trunk your axe reaches
+const BLOCK = 50;              // size of a placed log / plank (a square). 50 = quarter tile, 100 = full tile
+const PLACE_REACH = 190;       // how far you can tap to place a block
+// Hits to cut a tree, by tree picture (0..4). Bigger trees need more hits.
+const TREE_HITS = [6, 4, 9, 6, 3];
+// Logs a tree drops, by tree picture
+const TREE_LOGS = [3, 2, 5, 3, 2];
+// Hits with the axe to take a placed block back
+const BLOCK_HITS = { log: 2, plank: 1 };
+const HELD_SIZE = 40;          // size of an item in the hand
+const AXE_SIZE = 64;           // size of the axe (in the hand and while swinging)
+
+/* ---------- the extra items ---------- */
 CRAFTED.log   = { label: "Log",   icon: "🪵" };
 CRAFTED.plank = { label: "Plank", icon: "🟫" };
 RECIPES.push({ out: "plank", n: 2, in: ["log"] });
@@ -17,47 +39,45 @@ function woodCanvas(w, h, fn) {
 }
 function px(g, col, x, y, w, h) { g.fillStyle = col; g.fillRect(x, y, w, h); }
 
-ITEM_ICONS.log = woodCanvas(32, 32, (g) => {
-  px(g, "#3b2412", 3, 9, 26, 15); px(g, "#7a4a24", 4, 10, 22, 13);
-  px(g, "#8f5a2d", 4, 10, 22, 4); px(g, "#5e3818", 4, 19, 22, 4);
-  px(g, "#4a2c14", 9, 12, 1, 9); px(g, "#4a2c14", 15, 11, 1, 10); px(g, "#4a2c14", 20, 12, 1, 9);
-  px(g, "#3b2412", 22, 7, 8, 19); px(g, "#d9a566", 23, 8, 6, 17);
-  px(g, "#b9833f", 24, 11, 4, 11); px(g, "#d9a566", 25, 14, 2, 5);
-});
-ITEM_ICONS.plank = woodCanvas(32, 32, (g) => {
-  px(g, "#4a2f14", 2, 7, 28, 18); px(g, "#d9a85f", 3, 8, 26, 7); px(g, "#c4914a", 3, 16, 26, 8);
-  px(g, "#e9c07a", 3, 8, 26, 2); px(g, "#ddb26a", 3, 16, 26, 2); px(g, "#a87534", 3, 14, 26, 2);
-  px(g, "#a87534", 8, 11, 7, 1); px(g, "#a87534", 18, 12, 6, 1);
-  px(g, "#9a6a2c", 6, 20, 8, 1); px(g, "#9a6a2c", 17, 21, 7, 1);
-  px(g, "#5b3a18", 5, 10, 2, 2); px(g, "#5b3a18", 25, 10, 2, 2);
-  px(g, "#5b3a18", 5, 19, 2, 2); px(g, "#5b3a18", 25, 19, 2, 2);
-});
-
-const PIECE_IMG = {};
-PIECE_IMG.log = woodCanvas(HALF_W, HALF_H + 6, (g) => {
-  const W = HALF_W, H = HALF_H;
-  px(g, "rgba(0,0,0,0.28)", 4, H - 8, W - 6, 14);
-  px(g, "#3b2412", 3, 5, W - 6, H - 10);
-  px(g, "#7a4a24", 5, 7, W - 10, H - 14);
-  px(g, "#93602f", 5, 7, W - 10, 8);
-  px(g, "#5e3818", 5, H - 17, W - 10, 8);
-  for (let x = 14; x < W - 18; x += 11) px(g, "#4a2c14", x, 10 + ((x * 7) % 5), 2, H - 24);
-  px(g, "#3b2412", W - 20, 3, 17, H - 6);
-  px(g, "#d9a566", W - 18, 5, 13, H - 10);
-  px(g, "#b9833f", W - 15, 9, 7, H - 18);
-  px(g, "#d9a566", W - 13, 14, 3, H - 28);
-});
-PIECE_IMG.plank = woodCanvas(HALF_W, HALF_H + 6, (g) => {
-  const W = HALF_W, H = HALF_H;
-  px(g, "rgba(0,0,0,0.28)", 4, H - 8, W - 6, 14);
-  px(g, "#4a2f14", 3, 3, W - 6, H - 6);
-  px(g, "#d9a85f", 5, 5, W - 10, 12);
-  px(g, "#c4914a", 5, 18, W - 10, 12);
-  px(g, "#a87534", 5, 17, W - 10, 1); px(g, "#a87534", 5, 30, W - 10, 1);
-  px(g, "#ecc680", 5, 5, W - 10, 2); px(g, "#ddb26a", 5, 18, W - 10, 2);
-  for (let x = 14; x < W - 20; x += 23) { px(g, "#a87534", x, 10, 12, 1); px(g, "#9a6a2c", x + 7, 24, 10, 1); }
-  [[8, 8], [W - 12, 8], [8, 22], [W - 12, 22]].forEach(([x, y]) => px(g, "#5b3a18", x, y, 3, 3));
-});
+// 16 x 16 pixel art of a square log block (end of a log, seen from above) and a plank block
+function blockArt(kind) {
+  return woodCanvas(16, 16, (g) => {
+    if (kind === "log") {
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const edge = Math.min(x, y, 15 - x, 15 - y);
+          let c;
+          if (edge === 0) c = "#3b2412";
+          else if (edge === 1) c = (y === 1 || x === 1) ? "#93602f" : "#6b4020";
+          else {
+            const r = Math.hypot(x - 7.5, y - 7.5);
+            c = r < 1.6 ? "#b9833f" : r < 2.8 ? "#e0b072" : r < 3.8 ? "#b9833f" : r < 5.0 ? "#e0b072" : r < 6.0 ? "#b9833f" : "#d9a566";
+          }
+          px(g, c, x, y, 1, 1);
+        }
+      }
+    } else {
+      px(g, "#4a2f14", 0, 0, 16, 16);
+      [[1, "#d9a85f"], [6, "#c4914a"], [11, "#d9a85f"]].forEach(([x, col]) => {
+        px(g, col, x, 1, 4, 14);
+        px(g, "#ecc680", x, 1, 1, 14);                // light edge
+        px(g, "#a87534", x + 2, 5, 1, 3);             // grain
+        px(g, "#a87534", x + 1, 10, 1, 2);
+        px(g, "#5b3a18", x + 1, 2, 1, 1);             // nails
+        px(g, "#5b3a18", x + 2, 13, 1, 1);
+      });
+      px(g, "#8a5a26", 5, 1, 1, 14); px(g, "#8a5a26", 10, 1, 1, 14);   // gaps
+    }
+  });
+}
+const BLOCK_ART = { log: blockArt("log"), plank: blockArt("plank") };
+// icons (inventory, hand, ground) and the placed block are the same square picture
+ITEM_ICONS.log = woodCanvas(32, 32, (g) => g.drawImage(BLOCK_ART.log, 0, 0, 32, 32));
+ITEM_ICONS.plank = woodCanvas(32, 32, (g) => g.drawImage(BLOCK_ART.plank, 0, 0, 32, 32));
+const PIECE_IMG = {
+  log: woodCanvas(BLOCK, BLOCK, (g) => g.drawImage(BLOCK_ART.log, 0, 0, BLOCK, BLOCK)),
+  plank: woodCanvas(BLOCK, BLOCK, (g) => g.drawImage(BLOCK_ART.plank, 0, 0, BLOCK, BLOCK)),
+};
 
 /* ---------- world changes (cut trees become grass) ---------- */
 World.edits = new Map();
@@ -71,26 +91,56 @@ getCh = function (c, r) {
   return _getCh(c, r);
 };
 
-let placed = new Map();
-let drops = [];
-let fallers = [];
+let placed = new Map();          // "cx,cy" -> "log" | "plank"   (cells are BLOCK x BLOCK)
+let drops = [];                  // items lying on the ground
+let fallers = [];                // trees that are falling right now
 let particles = [];
-let treeHits = new Map();
+let treeHits = new Map();        // tile number -> hits so far
+let pieceHits = new Map();       // block key -> hits so far
 let shake = { no: -1, t0: 0, dir: 1 };
+let pieceShake = { key: "", t0: 0 };
+let hpBar = null;                // little health bar of the tree you are chopping
 const _setWorldSeed = setWorldSeed;
 setWorldSeed = function (text) {
   _setWorldSeed(text);
-  World.edits = new Map(); placed = new Map(); drops = []; fallers = []; particles = []; treeHits = new Map();
+  World.edits = new Map(); placed = new Map(); drops = []; fallers = []; particles = [];
+  treeHits = new Map(); pieceHits = new Map(); hpBar = null;
   swing.t0 = 0;
 };
 
-/* ---------- axe swing ---------- */
-const swing = { t0: 0, dir: "right", hit: false };
+/* ---------- drawing an item (used for the hand) ---------- */
+function drawItemIcon(kind, cx, cy, size, rot) {
+  const k = PICK_KINDS[kind];
+  ctx.save();
+  ctx.translate(Math.round(cx), Math.round(cy));
+  if (rot) ctx.rotate(rot);
+  ctx.imageSmoothingEnabled = false;
+  if (k && k.ready) {
+    const sc = Math.min(size / k.fw, size / k.fh);
+    const w = k.fw * sc, h = k.fh * sc;
+    ctx.drawImage(k.image, 0, 0, k.fw, k.fh, Math.round(-w / 2), Math.round(-h / 2), Math.round(w), Math.round(h));
+  } else if (ITEM_ICONS[kind] && ITEM_ICONS[kind].ready) {
+    ctx.drawImage(ITEM_ICONS[kind], -size / 2, -size / 2, size, size);
+  } else if (CRAFTED[kind]) {
+    ctx.font = Math.round(size * 0.8) + "px sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(CRAFTED[kind].icon, 0, 0);
+  }
+  ctx.restore();
+}
+
+/* ---------- axe swing + item in hand ---------- */
+const swing = { t0: 0, dir: "right", hit: false, target: null };
 function swingActive() { return swing.t0 > 0 && performance.now() - swing.t0 < SWING_MS; }
-const AXE_ICON = ITEM_ICONS.axe;
-const AXE_SIZE = 84;
-const HAND = { right: [30, -58], left: [-30, -58], down: [26, -52], up: [-24, -60] };
-const SWING_ANG = { right: [-60, -135, 35], left: [-60, -135, 35], down: [-70, -125, 60], up: [-70, -125, 60] };
+
+const AXE_ICON = ITEM_ICONS.axe;               // axe.png (grip bottom left, head top right)
+// Where the hand is, relative to the feet
+const HAND = { right: [28, -50], left: [-28, -50], down: [24, -46], up: [-22, -52] };
+// Axe angle (degrees): carried, raised, end of the strike
+const SWING_ANG = {
+  right: [-60, -135, 35], left: [-60, -135, 35],   // (left is drawn mirrored)
+  down: [-70, -125, 60],  up: [-70, -125, 60],
+};
 const easeOut = (t) => 1 - (1 - t) * (1 - t);
 const easeIn = (t) => t * t;
 const lerpN = (a, b, t) => a + (b - a) * t;
@@ -102,8 +152,11 @@ function swingAngle(p, dir) {
   if (p < 0.72) return a2;
   return lerpN(a2, a0, easeOut((p - 0.72) / 0.28));
 }
-function startSwing() {
-  swing.t0 = performance.now(); swing.dir = player.dir; swing.hit = false;
+function startSwing(target) {
+  swing.t0 = performance.now();
+  swing.dir = player.dir;
+  swing.hit = false;
+  swing.target = target;
   stopMovingKeys();
 }
 function stopMovingKeys() { keys.up = keys.down = keys.left = keys.right = false; }
@@ -118,60 +171,84 @@ function swingPose() {
   return { p, lean, squash };
 }
 
+// The axe, drawn with its grip at (hx, hy), pointing at angle `ang`
+function drawAxeAt(hx, hy, ang, sgn, size) {
+  ctx.save();
+  ctx.translate(hx, hy);
+  ctx.scale(sgn, 1);
+  ctx.rotate(((ang + 48) * Math.PI) / 180);        // axe.png points up-right (about -48 degrees)
+  const s = size / 32;
+  ctx.imageSmoothingEnabled = false;
+  if (AXE_ICON && AXE_ICON.ready) ctx.drawImage(AXE_ICON, -7 * s, -28 * s, 32 * s, 32 * s);
+  else { ctx.fillStyle = "#8a8579"; ctx.fillRect(-4, -size, 8, size); }
+  ctx.restore();
+}
+
+// Walking bounce of the hand (same rhythm as the body)
+function heldBob() {
+  if (!player.moving) return 0;
+  if (keys.run) return -Math.abs(Math.sin(player.dist / RUN_STRIDE * Math.PI / 2)) * 10;
+  return -Math.abs(Math.sin(player.dist / STEP_DIST * Math.PI)) * 3;
+}
+
+// Draws the selected item in the player's hand
+function drawHeld(s) {
+  const d = player.dir, sgn = d === "left" ? -1 : 1;
+  const feetX = Math.round(player.x - camera.x), feetY = Math.round(player.y + player.r - camera.y);
+  const h = HAND[d], bob = heldBob();
+  const hx = feetX + h[0], hy = feetY + h[1] + bob;
+  if (s.kind === "axe") { drawAxeAt(hx, hy, SWING_ANG[d][0], sgn, AXE_SIZE); return; }
+  const tilt = (d === "up" ? -0.2 : 0.2) * sgn;
+  drawItemIcon(s.kind, hx + (d === "up" || d === "down" ? 0 : sgn * 6), hy + 6, HELD_SIZE, tilt);
+}
+
 const _drawPlayer = drawPlayer;
 drawPlayer = function () {
-  if (!swingActive()) { _drawPlayer(); return; }
-  const { lean, squash } = swingPose();
-  const d = swing.dir, sgn = d === "left" ? -1 : 1;
-  const feetX = Math.round(player.x - camera.x), feetY = Math.round(player.y + player.r - camera.y);
-  ctx.save();
-  ctx.translate(feetX, feetY);
-  if (d === "up" || d === "down") ctx.scale(1, squash); else ctx.rotate(lean * sgn);
-  ctx.translate(-feetX, -feetY);
-  _drawPlayer();
-  ctx.restore();
+  const s = state === "play" ? selectedItem() : null;
+  const swinging = swingActive();
+  const showHeld = s && !swinging;
+  if (showHeld && player.dir === "up") drawHeld(s);            // facing away: the item is behind the body
+  if (swinging) {
+    const { lean, squash } = swingPose();
+    const d = swing.dir, sgn = d === "left" ? -1 : 1;
+    const feetX = Math.round(player.x - camera.x), feetY = Math.round(player.y + player.r - camera.y);
+    ctx.save();
+    ctx.translate(feetX, feetY);
+    if (d === "up" || d === "down") ctx.scale(1, squash); else ctx.rotate(lean * sgn);
+    ctx.translate(-feetX, -feetY);
+    _drawPlayer();
+    ctx.restore();
+  } else {
+    _drawPlayer();
+  }
+  if (showHeld && player.dir !== "up") drawHeld(s);
 };
 
+// The swinging axe is drawn after everything else, so trees never hide it
 function drawAxeOverlay() {
   if (!swingActive()) return;
   const { p, lean } = swingPose();
-  drawAxeSwing(p, Math.round(player.x - camera.x), Math.round(player.y + player.r - camera.y), lean);
-}
-
-function drawAxeSwing(p, feetX, feetY, lean) {
   const d = swing.dir, sgn = d === "left" ? -1 : 1;
-  const hand = HAND[d];
-  const ang = swingAngle(p, d);
-  const fade = p < 0.06 ? p / 0.06 : p > 0.9 ? (1 - p) / 0.1 : 1;
+  const feetX = Math.round(player.x - camera.x), feetY = Math.round(player.y + player.r - camera.y);
+  const ang = swingAngle(p, d), hand = HAND[d];
   const hx = feetX + hand[0] + lean * sgn * 40, hy = feetY + hand[1] - (p > 0.34 && p < 0.7 ? 4 : 0);
-  const ready = AXE_ICON && AXE_ICON.ready;
-  if (p > 0.34 && p < 0.78) {
+  if (p > 0.34 && p < 0.78) {                         // white "whoosh" arc
     const a = Math.max(0, 1 - Math.abs(p - 0.52) / 0.26) * 0.55;
     ctx.save();
-    ctx.translate(hx, hy);
-    ctx.scale(sgn, 1);
+    ctx.translate(hx, hy); ctx.scale(sgn, 1);
     ctx.strokeStyle = "rgba(255,255,255," + a.toFixed(2) + ")";
-    ctx.lineWidth = 7; ctx.lineCap = "round";
-    const R = AXE_SIZE * 0.95;
-    ctx.beginPath(); ctx.arc(0, 0, R, (-135 * Math.PI) / 180, (Math.min(ang, 40) * Math.PI) / 180 - 0.15); ctx.stroke();
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(0, 0, R * 0.78, (-125 * Math.PI) / 180, (Math.min(ang, 40) * Math.PI) / 180 - 0.25); ctx.stroke();
+    ctx.lineCap = "round";
+    const R = AXE_SIZE * 0.95, end = (Math.min(ang, 40) * Math.PI) / 180;
+    ctx.lineWidth = 7; ctx.beginPath(); ctx.arc(0, 0, R, (-135 * Math.PI) / 180, end - 0.15); ctx.stroke();
+    ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, R * 0.78, (-125 * Math.PI) / 180, end - 0.25); ctx.stroke();
     ctx.restore();
   }
-  ctx.save();
-  ctx.globalAlpha = fade;
-  ctx.translate(hx, hy);
-  ctx.scale(sgn, 1);
-  ctx.rotate(((ang + 48) * Math.PI) / 180);
-  const s = AXE_SIZE / 32;
-  ctx.imageSmoothingEnabled = false;
-  if (ready) ctx.drawImage(AXE_ICON, -7 * s, -28 * s, 32 * s, 32 * s);
-  else { ctx.fillStyle = "#8a8579"; ctx.fillRect(-4, -AXE_SIZE, 8, AXE_SIZE); }
-  ctx.restore();
+  drawAxeAt(hx, hy, ang, sgn, AXE_SIZE);
 }
 
-/* ---------- chopping ---------- */
+/* ---------- finding something to chop ---------- */
 const DIRV = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+
 function trunkOf(col, row) {
   const off = treeOffset(col, row);
   return { x: (col + 0.5) * TILE + off.x, y: objectBaseY(row, col) - 8 };
@@ -191,6 +268,18 @@ function findTreeInFront() {
   }
   return best;
 }
+// A placed block the axe can reach (nearest one in front)
+function pieceInReach() {
+  const v = DIRV[player.dir];
+  const ox = player.x, oy = player.y + 18;
+  for (let d = 20; d <= 100; d += 10) {
+    const cx = Math.floor((ox + v[0] * d) / BLOCK), cy = Math.floor((oy + v[1] * d) / BLOCK);
+    const key = cellKey(cx, cy);
+    if (placed.has(key)) return { cx, cy, key };
+  }
+  return null;
+}
+
 function particleBurst(x, y, n, kind) {
   for (let i = 0; i < n; i++) {
     const a = Math.random() * Math.PI * 2, sp = 2 + Math.random() * 5;
@@ -202,22 +291,34 @@ function particleBurst(x, y, n, kind) {
     });
   }
 }
+
+/* ---------- hitting a tree ---------- */
+const treeFrame = (c, r) => pickFrame(SPRITES.tree, c, r);
+const treeNeed = (c, r) => TREE_HITS[treeFrame(c, r)] || 5;
+
 function hitTree() {
   const tree = findTreeInFront();
   if (!tree) return;
   const no = tileNo(tree.c, tree.r);
+  const need = treeNeed(tree.c, tree.r);
   const n = (treeHits.get(no) || 0) + 1;
   treeHits.set(no, n);
   const side = player.x < tree.x ? 1 : -1;
   shake = { no, t0: performance.now(), dir: side };
   particleBurst(tree.x - side * 14, tree.y - 50, 7, "chip");
-  particleBurst(tree.x, tree.y - 150, 4 + n * 2, "leaf");
-  if (n >= CHOP_HITS) { treeHits.delete(no); fellTree(tree, side); }
+  particleBurst(tree.x, tree.y - 150, 4 + Math.min(n, 6) * 2, "leaf");
+  hpBar = { x: tree.x, y: tree.y, n, need, t0: performance.now() };
+  if (n >= need) {
+    treeHits.delete(no);
+    hpBar = null;
+    fellTree(tree, side);
+  }
 }
 function fellTree(tree, side) {
+  const fr = treeFrame(tree.c, tree.r);
   fallers.push({
     c: tree.c, r: tree.r, x: tree.x, y: tree.y, side, t0: performance.now(), landed: false,
-    frame: pickFrame(SPRITES.tree, tree.c, tree.r), k: sizeFactor(SPRITES.tree, tree.c, tree.r),
+    frame: fr, k: sizeFactor(SPRITES.tree, tree.c, tree.r), logs: TREE_LOGS[fr] || 3,
   });
   World.edits.set(tileNo(tree.c, tree.r), ".");
   particleBurst(tree.x, tree.y, 10, "dust");
@@ -225,9 +326,8 @@ function fellTree(tree, side) {
 function treeLanded(f) {
   f.landed = true;
   const h = hash(f.c * 7 + 1, f.r * 13 + 5);
-  const count = 2 + (h % 2);
-  for (let i = 0; i < count; i++) {
-    const dist = 55 + i * 42;
+  for (let i = 0; i < f.logs; i++) {
+    const dist = 50 + i * 34;
     const tx = f.x + f.side * dist, ty = f.y + 14 + (i % 2 ? 18 : -10) + ((h >>> (i * 3)) % 14);
     drops.push({ kind: "log", x: tx, y: ty, sx: f.x, sy: f.y - 20, t0: performance.now() + i * 70 });
   }
@@ -236,6 +336,7 @@ function treeLanded(f) {
   shake = { no: -2, t0: performance.now(), dir: 1 };
 }
 
+// Tree wiggles when hit
 const _drawObject = drawObject;
 drawObject = function (g, tile, col, row, camX, camY) {
   if (tile.sprite === "tree" && shake.no === tileNo(col, row)) {
@@ -255,6 +356,32 @@ drawObject = function (g, tile, col, row, camX, camY) {
   _drawObject(g, tile, col, row, camX, camY);
 };
 
+/* ---------- hitting a placed block (only the axe takes it back) ---------- */
+function hitPiece(key) {
+  const kind = placed.get(key);
+  if (!kind) return;
+  const [cx, cy] = key.split(",").map(Number);
+  const mx = (cx + 0.5) * BLOCK, my = (cy + 0.5) * BLOCK;
+  const n = (pieceHits.get(key) || 0) + 1;
+  particleBurst(mx, my, 6, "chip");
+  if (n < (BLOCK_HITS[kind] || 1)) {
+    pieceHits.set(key, n);
+    pieceShake = { key, t0: performance.now() };
+    return;
+  }
+  pieceHits.delete(key);
+  placed.delete(key);
+  particleBurst(mx, my, 6, "dust");
+  if (addItem(kind, 1) > 0) drops.push({ kind, x: mx, y: my, sx: mx, sy: my - 30, t0: performance.now() });   // bag full: it drops on the ground
+  else showToast("+1 " + itemLabel(kind));
+}
+
+function applyHit() {
+  const t = swing.target || {};
+  if (t.type === "piece") hitPiece(t.key); else hitTree();
+}
+
+/* ---------- falling tree, ground items, particles ---------- */
 function drawFaller(f) {
   const sp = SPRITES.tree;
   if (!sp.ready) return;
@@ -285,17 +412,11 @@ function dropPos(d) {
 function drawDrop(d) {
   if (performance.now() < d.t0) return;
   const pos = dropPos(d);
-  const img = ITEM_ICONS[d.kind];
-  const W = 54;
+  const W = 40;
   const gy = lerpN(d.sy, d.y, pos.t);
   ctx.fillStyle = "rgba(0,0,0,0.25)";
-  ctx.beginPath(); ctx.ellipse(Math.round(pos.x - camera.x), Math.round(gy - camera.y + 12), W * 0.4, 7, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.imageSmoothingEnabled = false;
-  ctx.save();
-  ctx.translate(Math.round(pos.x - camera.x), Math.round(pos.y - camera.y));
-  if (pos.t < 1) ctx.rotate(pos.t * 6.28 * 1.5);
-  ctx.drawImage(img, -W / 2, -W / 2, W, W);
-  ctx.restore();
+  ctx.beginPath(); ctx.ellipse(Math.round(pos.x - camera.x), Math.round(gy - camera.y + 14), W * 0.45, 7, 0, 0, Math.PI * 2); ctx.fill();
+  drawItemIcon(d.kind, pos.x - camera.x, pos.y - camera.y, W, pos.t < 1 ? pos.t * 6.28 * 1.5 : 0);
 }
 function drawParticles() {
   const now = performance.now();
@@ -324,8 +445,24 @@ function drawParticles() {
     ctx.restore();
   }
 }
+// Small health bar over the tree you are chopping
+function drawHpBar() {
+  if (!hpBar) return;
+  const age = performance.now() - hpBar.t0;
+  if (age > 2200) { hpBar = null; return; }
+  const a = age > 1700 ? 1 - (age - 1700) / 500 : 1;
+  const ratio = Math.max(0, 1 - hpBar.n / hpBar.need);
+  const w = 70, h = 10, x = Math.round(hpBar.x - camera.x - w / 2), y = Math.round(hpBar.y - camera.y - 120);
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.fillStyle = "rgba(0,0,0,0.75)"; ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
+  ctx.fillStyle = "#3a2a1a"; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = ratio > 0.5 ? "#7ed957" : ratio > 0.25 ? "#f2b630" : "#e05050";
+  ctx.fillRect(x, y, Math.round(w * ratio), h);
+  ctx.restore();
+}
 
-/* ---------- pick up logs with A (they also slide to you, see collectLogs) ---------- */
+/* ---------- picking up with A (logs also slide to you, see collectLogs) ---------- */
 const _tryPickup = tryPickup;
 tryPickup = function () {
   const cx = player.x, cy = player.y + player.r / 2;
@@ -345,13 +482,11 @@ tryPickup = function () {
   return true;
 };
 
-/* ---------- placing logs and planks (half tile pieces) ---------- */
+/* ---------- placing logs and planks ---------- */
 const cellKey = (cx, cy) => cx + "," + cy;
-function cellRect(cx, cy) { return { l: cx * HALF_W, r: (cx + 1) * HALF_W, t: cy * HALF_H, b: (cy + 1) * HALF_H }; }
-function overlapsPlayer(rc) {
-  const L = player.x - COL_HALF_W, R = player.x + COL_HALF_W, T = player.y + COL_TOP, B = player.y + COL_BOTTOM;
-  return R > rc.l && L < rc.r && B > rc.t && T < rc.b;
-}
+function cellRect(cx, cy) { return { l: cx * BLOCK, r: (cx + 1) * BLOCK, t: cy * BLOCK, b: (cy + 1) * BLOCK }; }
+
+// Boxes of tree trunks and rocks that touch this rectangle
 function objectHits(rc) {
   const c0 = Math.floor(rc.l / TILE) - 1, c1 = Math.floor(rc.r / TILE) + 1;
   const r0 = Math.floor(rc.t / TILE) - 1, r1 = Math.floor(rc.b / TILE) + 1;
@@ -374,89 +509,106 @@ function objectHits(rc) {
   }
   return false;
 }
+// "" if a block fits in this cell, otherwise the reason it does not
 function whyNot(cx, cy) {
-  if (cx < 0 || cy < 0 || cx >= WORLD_TILES || cy >= WORLD_TILES * 2) return "Edge of the world";
-  if (getCh(cx, cy >> 1) !== ".") return "Can't place here";
+  const maxC = (WORLD_TILES * TILE) / BLOCK;
+  if (cx < 0 || cy < 0 || cx >= maxC || cy >= maxC) return "Edge of the world";
+  if (getCh(Math.floor((cx * BLOCK) / TILE), Math.floor((cy * BLOCK) / TILE)) !== ".") return "Can't place here";
   if (objectHits(cellRect(cx, cy))) return "Can't place here";
   return "";
 }
-function rayCells() {
+
+// The 3 cells in a row in front of the player, nearest first.
+// They line up with the cell the player stands in, so the block goes right next to you.
+function frontCells() {
   const v = DIRV[player.dir];
-  const ox = player.x, oy = player.y + 20, out = [];
-  let last = "";
-  for (let d = 40; d <= 175; d += 10) {
-    const cx = Math.floor((ox + v[0] * d) / HALF_W), cy = Math.floor((oy + v[1] * d) / HALF_H);
-    const k = cellKey(cx, cy);
-    if (k === last) continue;
-    last = k;
-    if (!overlapsPlayer(cellRect(cx, cy))) out.push({ cx, cy, key: k });
+  const pcx = Math.floor(player.x / BLOCK), pcy = Math.floor((player.y + 18) / BLOCK);
+  const out = [];
+  for (let k = 1; k <= 3; k++) {
+    const cx = pcx + v[0] * k, cy = pcy + v[1] * k;
+    out.push({ cx, cy, key: cellKey(cx, cy) });
   }
   return out;
 }
-function frontCell() { return rayCells().find((c) => !placed.has(c.key)) || null; }
-function frontPiece() { return rayCells().find((c) => placed.has(c.key)) || null; }
+function frontCell() { return frontCells().find((c) => !placed.has(c.key)) || null; }
+
+function putBlock(cx, cy, kind) {
+  const s = selectedItem();
+  if (!s || s.kind !== kind) return false;
+  s.count--; if (s.count <= 0) slots[selSlot] = null;
+  placed.set(cellKey(cx, cy), kind);
+  particleBurst((cx + 0.5) * BLOCK, (cy + 0.5) * BLOCK, 4, "dust");
+  return true;
+}
+// A button: place in front of the player
 function usePlaceable(kind) {
   const cell = frontCell();
   if (!cell) { showToast("No room here"); return true; }
   const why = whyNot(cell.cx, cell.cy);
   if (why) { showToast(why); return true; }
+  putBlock(cell.cx, cell.cy, kind);
+  return true;
+}
+// Tap on the ground: place exactly there (must be close enough)
+function placeAtTap(wx, wy, kind) {
+  const cx = Math.floor(wx / BLOCK), cy = Math.floor(wy / BLOCK);
+  const mx = (cx + 0.5) * BLOCK, my = (cy + 0.5) * BLOCK;
+  if (Math.hypot(mx - player.x, my - (player.y + 18)) > PLACE_REACH) { showToast("Too far"); return; }
+  if (placed.has(cellKey(cx, cy))) { showToast("Use the axe to take it back"); return; }
+  const why = whyNot(cx, cy);
+  if (why) { showToast(why); return; }
+  putBlock(cx, cy, kind);
+}
+canvas.addEventListener("pointerdown", (e) => {
+  if (state !== "play" || invOpen || swingActive()) return;
   const s = selectedItem();
-  if (!s || s.kind !== kind) return false;
-  s.count--; if (s.count <= 0) slots[selSlot] = null;
-  placed.set(cell.key, kind);
-  particleBurst((cell.cx + 0.5) * HALF_W, (cell.cy + 0.5) * HALF_H, 4, "dust");
-  return true;
-}
-function takePlaced(key) {
-  const kind = placed.get(key);
-  if (!kind) return false;
-  if (addItem(kind, 1) > 0) { showToast("Inventory full"); return true; }
-  placed.delete(key);
-  showToast("+1 " + itemLabel(kind));
-  return true;
-}
+  if (!s || (s.kind !== "log" && s.kind !== "plank")) return;
+  const b = canvas.getBoundingClientRect();
+  const x = ((e.clientX - b.left) * VW) / b.width, y = ((e.clientY - b.top) * VH) / b.height;
+  if (y >= VH - SLOT - 30) return;                      // that is the item bar
+  placeAtTap(x + camera.x, y + camera.y, s.kind);
+});
 
+// Placed blocks block the player (like trees and rocks do)
 const _blocked = blocked;
 blocked = function (x, y) {
   if (_blocked(x, y)) return true;
   if (!placed.size) return false;
   const L = x - COL_HALF_W, R = x + COL_HALF_W, T = y + COL_TOP, B = y + COL_BOTTOM;
-  const c0 = Math.floor(L / HALF_W), c1 = Math.floor(R / HALF_W);
-  const r0 = Math.floor(T / HALF_H), r1 = Math.floor(B / HALF_H);
+  const c0 = Math.floor(L / BLOCK), c1 = Math.floor(R / BLOCK);
+  const r0 = Math.floor(T / BLOCK), r1 = Math.floor(B / BLOCK);
   for (let cy = r0; cy <= r1; cy++) for (let cx = c0; cx <= c1; cx++) if (placed.has(cellKey(cx, cy))) return true;
   return false;
 };
 
-/* ---------- A button ---------- */
+/* ---------- the A button ---------- */
 const _interact = interact;
 interact = function () {
   if (state !== "play" || invOpen) return;
   if (swingActive()) return;
   const s = selectedItem();
-  if (s && s.kind === "axe" && findTreeInFront()) { startSwing(); return; }
-  if (s && (s.kind === "log" || s.kind === "plank")) {
+  if (s && s.kind === "axe") {
+    const pc = pieceInReach();
+    if (pc) { startSwing({ type: "piece", key: pc.key }); return; }      // take a block back
+    if (findTreeInFront()) { startSwing({ type: "tree" }); return; }     // chop
+  } else if (s && (s.kind === "log" || s.kind === "plank")) {
     if (usePlaceable(s.kind)) return;
-  } else {
-    const pc = frontPiece();
-    if (pc && !_pickupNearby()) { takePlaced(pc.key); return; }
   }
   _interact();
 };
-function _pickupNearby() {
-  const cx = player.x, cy = player.y + player.r / 2;
-  return drops.some((d) => dropPos(d).t >= 1 && Math.hypot(d.x - cx, d.y - cy) < PICK_RANGE + 10);
-}
 
 const _update = update;
 update = function () {
   if (swing.t0 > 0 && !swing.hit && performance.now() - swing.t0 >= SWING_MS * HIT_AT) {
     swing.hit = true;
-    hitTree();
+    applyHit();
   }
   if (swingActive()) stopMovingKeys();
   _update();
   collectLogs();
 };
+
+// Logs on the ground slide to you when you are close, and go into your bag
 let fullToastAt = 0;
 function collectLogs() {
   if (!drops.length || invOpen) return;
@@ -481,16 +633,20 @@ function collectLogs() {
   }
 }
 
-/* ---------- drawing ---------- */
+/* ---------- drawing everything in the right order ---------- */
 drawObjects = function () {
   if (placed.size) {
-    const c0 = Math.floor(camera.x / HALF_W) - 1, c1 = Math.ceil((camera.x + VW) / HALF_W) + 1;
-    const r0 = Math.floor(camera.y / HALF_H) - 1, r1 = Math.ceil((camera.y + VH) / HALF_H) + 1;
+    const c0 = Math.floor(camera.x / BLOCK) - 1, c1 = Math.ceil((camera.x + VW) / BLOCK) + 1;
+    const r0 = Math.floor(camera.y / BLOCK) - 1, r1 = Math.ceil((camera.y + VH) / BLOCK) + 1;
     ctx.imageSmoothingEnabled = false;
+    const now = performance.now();
     for (let cy = r0; cy < r1; cy++) {
       for (let cx = c0; cx < c1; cx++) {
-        const kind = placed.get(cellKey(cx, cy));
-        if (kind) ctx.drawImage(PIECE_IMG[kind], Math.round(cx * HALF_W - camera.x), Math.round(cy * HALF_H - camera.y));
+        const key = cellKey(cx, cy), kind = placed.get(key);
+        if (!kind) continue;
+        let ox = 0;
+        if (pieceShake.key === key && now - pieceShake.t0 < 250) ox = Math.round(Math.sin((now - pieceShake.t0) / 20) * 3 * (1 - (now - pieceShake.t0) / 250));
+        ctx.drawImage(PIECE_IMG[kind], Math.round(cx * BLOCK - camera.x) + ox, Math.round(cy * BLOCK - camera.y));
       }
     }
   }
@@ -519,24 +675,29 @@ drawObjects = function () {
   for (const it of items) it.draw();
   drawParticles();
   drawAxeOverlay();
+  drawHpBar();
   fallers = fallers.filter((f) => performance.now() - f.t0 < FALL_MS + 650);
 };
 
+// A see-through block shows where the next one will go (green = fits, red = does not)
 function drawPlacePreview() {
   const s = selectedItem();
   if (!s || (s.kind !== "log" && s.kind !== "plank") || state !== "play" || invOpen || swingActive()) return;
   const cell = frontCell();
   if (!cell) return;
   const ok = !whyNot(cell.cx, cell.cy);
-  const x = cell.cx * HALF_W - camera.x, y = cell.cy * HALF_H - camera.y;
+  const x = Math.round(cell.cx * BLOCK - camera.x), y = Math.round(cell.cy * BLOCK - camera.y);
+  const pulse = 0.5 + 0.2 * Math.sin(performance.now() / 160);
   ctx.save();
-  ctx.globalAlpha = 0.55 + 0.25 * Math.sin(performance.now() / 160);
-  ctx.fillStyle = ok ? "rgba(120,255,140,0.28)" : "rgba(255,90,90,0.30)";
-  ctx.fillRect(Math.round(x), Math.round(y), HALF_W, HALF_H);
+  ctx.globalAlpha = pulse;
+  if (ok) ctx.drawImage(PIECE_IMG[s.kind], x, y);
+  ctx.fillStyle = ok ? "rgba(120,255,140,0.22)" : "rgba(255,90,90,0.35)";
+  ctx.fillRect(x, y, BLOCK, BLOCK);
+  ctx.globalAlpha = 0.95;
   ctx.strokeStyle = ok ? "#8dff9a" : "#ff6b6b";
   ctx.lineWidth = 3;
-  ctx.setLineDash([10, 8]);
-  ctx.strokeRect(Math.round(x) + 2, Math.round(y) + 2, HALF_W - 4, HALF_H - 4);
+  ctx.setLineDash([8, 6]);
+  ctx.strokeRect(x + 1.5, y + 1.5, BLOCK - 3, BLOCK - 3);
   ctx.restore();
 }
 
@@ -546,6 +707,7 @@ getSaveData = function () {
   const d = _getSaveData();
   d.edits = Array.from(World.edits.entries());
   d.placed = Array.from(placed.entries());
+  d.block = BLOCK;
   d.drops = drops.filter((q) => dropPos(q).t >= 1).map((q) => ({ kind: q.kind, x: q.x, y: q.y }));
   return d;
 };
@@ -553,9 +715,22 @@ const _applySaveData = applySaveData;
 applySaveData = function (d) {
   _applySaveData(d);
   World.edits = new Map(Array.isArray(d.edits) ? d.edits.filter((e) => Array.isArray(e) && e[1] === ".") : []);
-  placed = new Map(Array.isArray(d.placed) ? d.placed.filter((e) => Array.isArray(e) && PIECE_IMG[e[1]]) : []);
+  placed = new Map();
+  (Array.isArray(d.placed) ? d.placed : []).forEach((e) => {
+    if (!Array.isArray(e) || !PIECE_IMG[e[1]]) return;
+    const [a, b] = String(e[0]).split(",").map(Number);
+    if (d.block === BLOCK) { placed.set(e[0], e[1]); return; }
+    // old saves: pieces were 100 x 50. Turn each into the new squares that cover it.
+    const l = a * 100, t = b * 50, r = l + 100, bt = t + 50;
+    for (let nx = Math.floor(l / BLOCK); nx < Math.ceil(r / BLOCK); nx++) {
+      for (let ny = Math.floor(t / BLOCK); ny < Math.ceil(bt / BLOCK); ny++) {
+        const mx = (nx + 0.5) * BLOCK, my = (ny + 0.5) * BLOCK;
+        if (mx >= l && mx < r && my >= t && my < bt) placed.set(cellKey(nx, ny), e[1]);
+      }
+    }
+  });
   drops = (Array.isArray(d.drops) ? d.drops : []).filter((q) => q && PIECE_IMG[q.kind] && isFinite(q.x) && isFinite(q.y))
     .map((q) => ({ kind: q.kind, x: q.x, y: q.y, sx: q.x, sy: q.y, t0: 0 }));
-  fallers = []; particles = []; treeHits = new Map();
+  fallers = []; particles = []; treeHits = new Map(); pieceHits = new Map(); hpBar = null;
   resetSmooth();
 };
