@@ -35,6 +35,92 @@ sprite.ready = false;
 sprite.onload = () => { sprite.ready = true; };
 sprite.src = "player.png";
 
+/* ================= SWIMMING (deep water) ================= */
+
+const SWIM_MULT = 0.55;      // swimming speed (1 = normal walking)
+const SWIM_STROKE = 520;     // ms per arm stroke (smaller = faster arms)
+const SWIM_SHOW = 0.78;      // how much of the body stays above water (head + shoulders)
+
+// True while the player's feet are over deep water
+function isSwimming() {
+  return isDeepWater(Math.floor(player.x / TILE), Math.floor((player.y + player.r) / TILE));
+}
+
+// One arm: navy sleeve + hand. Positions are relative to the body centre at the water line.
+function swimArm(x, y, under) {
+  ctx.globalAlpha = under ? 0.35 : 1;
+  ctx.fillStyle = "#14182b";
+  ctx.fillRect(Math.round(x) - 8, Math.round(y) - 6, 16, 13);
+  ctx.fillStyle = "#2b3458";
+  ctx.fillRect(Math.round(x) - 5, Math.round(y) - 3, 10, 7);
+  ctx.fillStyle = "#f0b98a";
+  ctx.fillRect(Math.round(x) - 5, Math.round(y) + 4, 10, 8);
+  ctx.globalAlpha = 1;
+}
+
+function drawSwimmer(px, py) {
+  const fw = sprite.width / 3, fh = sprite.height / 4;
+  const dw = Math.round(fw * SPRITE_H / fh);
+  const side = player.dir === "left" ? -1 : player.dir === "right" ? 1 : 0;
+  const moving = player.moving;
+  const tm = performance.now();
+  const ph = (tm / (moving ? SWIM_STROKE * (keys.run ? 0.65 : 1) : 1400)) * Math.PI * 2;
+
+  const water = Math.round(py + player.r - 8);              // where the water cuts the body
+  const bob = Math.sin(moving ? ph * 2 : ph) * 3;
+  const srcH = fh * SWIM_SHOW, dstH = SPRITE_H * SWIM_SHOW;
+
+  // dark shape of the body under the surface, with kicking feet
+  ctx.fillStyle = "rgba(12,40,70,0.35)";
+  ctx.beginPath();
+  ctx.ellipse(px - side * 16, water + 8, side ? 42 : 28, side ? 13 : 20, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // arms: the two take turns (one reaches while the other pulls)
+  const arms = [-1, 1].map((n) => {
+    const a = ph + (n > 0 ? Math.PI : 0);
+    if (!moving) return { x: n * (34 + Math.sin(ph) * 6), y: -4 + Math.cos(ph) * 2, under: false };
+    if (side) return { x: side * (8 + Math.cos(a) * 34), y: -6 - Math.max(0, Math.sin(a)) * 22 + (n > 0 ? 3 : -3), under: Math.sin(a) < 0 };
+    const fwd = player.dir === "up" ? -1 : 1;
+    return { x: n * (34 + Math.max(0, Math.sin(a)) * 6), y: -6 + fwd * Math.cos(a) * 14 - Math.max(0, Math.sin(a)) * 10, under: Math.sin(a) < 0 };
+  });
+
+  swimArm(px + arms[0].x, water + arms[0].y, arms[0].under);   // far arm, behind the body
+
+  // head and shoulders
+  ctx.save();
+  ctx.translate(Math.round(px), water);
+  ctx.rotate(side * (moving ? 0.28 : 0.04) + (moving && !side ? Math.sin(ph) * 0.06 : 0));
+  ctx.beginPath();
+  ctx.rect(-dw, -SPRITE_H, dw * 2, SPRITE_H);               // nothing is drawn below the water
+  ctx.clip();
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(sprite, IDLE_FRAME * fw, DIR_ROW[player.dir] * fh, fw, srcH, -dw / 2, -dstH + bob + 3, dw, dstH);
+  ctx.imageSmoothingEnabled = false;
+  ctx.restore();
+
+  swimArm(px + arms[1].x, water + arms[1].y, arms[1].under);   // near arm, in front
+
+  // foam along the water line
+  ctx.fillStyle = "rgba(235,255,250,0.85)";
+  for (let i = -3; i <= 3; i++) {
+    const w = 10 + ((i + 3) * 7) % 7;
+    ctx.fillRect(Math.round(px + i * 11 + Math.sin(tm / 220 + i) * 3 - w / 2), water + (i & 1) * 3 - 1, w, 3);
+  }
+
+  // splashes from the kicking feet
+  if (moving) {
+    const bx = side ? -side * 46 : 0;
+    const by = side ? 0 : player.dir === "up" ? 18 : -dstH * 0.15;
+    for (let i = 0; i < 4; i++) {
+      const u = (tm / 260 + i * 0.25) % 1;
+      ctx.globalAlpha = 1 - u;
+      ctx.fillRect(Math.round(px + bx + (i - 1.5) * 9), Math.round(water + by - Math.sin(u * Math.PI) * 14), 5, 5);
+    }
+    ctx.globalAlpha = 1;
+  }
+}
+
 function drawPlayer() {
   const px = player.x - camera.x;
   const py = player.y - camera.y;
@@ -48,6 +134,13 @@ function drawPlayer() {
     ctx.strokeStyle = "#fff";
     ctx.lineWidth = 3;
     ctx.stroke();
+    return;
+  }
+
+  if (isSwimming()) {
+    runBlend = 0;
+    playerAir = 0;
+    drawSwimmer(px, py);
     return;
   }
 
@@ -183,8 +276,8 @@ function blocked(x, y) {
   const pts = [[L, T], [R, T], [L, B], [R, B]];
   const hitTile = pts.some(([px, py]) => {
     const t = tileAt(Math.floor(px / TILE), Math.floor(py / TILE));
-    // trees are handled below; deep water blocks, shallow water can be walked in
-    return (t.solid && !t.sprite) || (t.water && isDeepWater(Math.floor(px / TILE), Math.floor(py / TILE)));
+    // trees are handled below; water never blocks (shallow = wade, deep = swim)
+    return t.solid && !t.sprite;
   });
   if (hitTile) return true;
 
@@ -1012,7 +1105,7 @@ const isWaterTile = (c, r) => { const t = TILES[getCh(c, r)]; return !!(t && t.w
 const isWaterOrOutside = (c, r) =>
   (c < 0 || r < 0 || c >= WORLD_TILES || r >= WORLD_TILES) ? true : isWaterTile(c, r);
 
-// 0 = no water, 1 = shallow (walkable), 2 = deep (blocked)
+// 0 = no water, 1 = shallow (wade), 2 = deep (swim)
 // Shallow is the thin outline of water right at the shore of lakes and rivers.
 // Narrow rivers are shallow all the way across, so you can wade through them.
 function waterDepth(c, r) {
@@ -1411,7 +1504,7 @@ showHome();
 
 function update() {
   if (invOpen) { player.moving = false; player.dist = 0; return; }
-  const sp = player.speed * (keys.run ? RUN_MULT : 1) * (feetInWater() ? WADE_MULT : 1);
+  const sp = player.speed * (keys.run ? RUN_MULT : 1) * (isSwimming() ? SWIM_MULT : feetInWater() ? WADE_MULT : 1);
 
   let dx = 0, dy = 0;
   if (keys.left) dx -= sp;
