@@ -38,86 +38,77 @@ sprite.src = "player.png";
 /* ================= SWIMMING (deep water) ================= */
 
 const SWIM_MULT = 0.55;      // swimming speed (1 = normal walking)
-const SWIM_STROKE = 520;     // ms per arm stroke (smaller = faster arms)
-const SWIM_SHOW = 0.78;      // how much of the body stays above water (head + shoulders)
+const SWIM_STROKE = 420;     // paddle timing in ms (smaller = faster)
+const SWIM_SHOW = 0.76;      // how much of the body stays above water (head + shoulders)
 
 // True while the player's feet are over deep water
 function isSwimming() {
   return isDeepWater(Math.floor(player.x / TILE), Math.floor((player.y + player.r) / TILE));
 }
 
-// One arm: navy sleeve + hand. Positions are relative to the body centre at the water line.
-function swimArm(x, y, under) {
-  ctx.globalAlpha = under ? 0.35 : 1;
-  ctx.fillStyle = "#14182b";
-  ctx.fillRect(Math.round(x) - 8, Math.round(y) - 6, 16, 13);
-  ctx.fillStyle = "#2b3458";
-  ctx.fillRect(Math.round(x) - 5, Math.round(y) - 3, 10, 7);
-  ctx.fillStyle = "#f0b98a";
-  ctx.fillRect(Math.round(x) - 5, Math.round(y) + 4, 10, 8);
-  ctx.globalAlpha = 1;
+// Flat pixel oval ring (or only its front / back half) made of 4px blocks
+function swimRing(cx, cy, rx, ry, alpha, part) {
+  ctx.fillStyle = "rgba(225,250,248," + alpha + ")";
+  const seen = new Set();
+  for (let i = 0; i < 64; i++) {
+    const a = (i / 64) * Math.PI * 2;
+    if (part === "front" && Math.sin(a) < -0.05) continue;
+    if (part === "back" && Math.sin(a) >= -0.05) continue;
+    const x = Math.round((cx + Math.cos(a) * rx) / 4) * 4;
+    const y = Math.round((cy + Math.sin(a) * ry) / 4) * 4;
+    const key = x + "," + y;
+    if (!seen.has(key)) { seen.add(key); ctx.fillRect(x - 2, y - 2, 4, 4); }
+  }
 }
 
+// Classic top-down pixel swimming: upright head and shoulders, a 4-step bob,
+// a waterline ring, and small splashes where the hands paddle
 function drawSwimmer(px, py) {
   const fw = sprite.width / 3, fh = sprite.height / 4;
   const dw = Math.round(fw * SPRITE_H / fh);
-  const side = player.dir === "left" ? -1 : player.dir === "right" ? 1 : 0;
   const moving = player.moving;
   const tm = performance.now();
-  const ph = (tm / (moving ? SWIM_STROKE * (keys.run ? 0.65 : 1) : 1400)) * Math.PI * 2;
+  const step = Math.floor(tm / (moving ? SWIM_STROKE / (keys.run ? 3 : 2) : 600)) % 4;
+  const bob = [0, 2, 4, 2][step];
 
-  const water = Math.round(py + player.r - 8);              // where the water cuts the body
-  const bob = Math.sin(moving ? ph * 2 : ph) * 3;
-  const srcH = fh * SWIM_SHOW, dstH = SPRITE_H * SWIM_SHOW;
+  const x = Math.round(px);
+  const water = Math.round(py + player.r - 10);             // the surface stays still, the body bobs
+  const top = water - Math.round(SPRITE_H * SWIM_SHOW) + bob;
+  const row = DIR_ROW[player.dir] * fh;
 
-  // dark shape of the body under the surface, with kicking feet
-  ctx.fillStyle = "rgba(12,40,70,0.35)";
-  ctx.beginPath();
-  ctx.ellipse(px - side * 16, water + 8, side ? 42 : 28, side ? 13 : 20, 0, 0, Math.PI * 2);
-  ctx.fill();
+  // ripple spreading out from the body
+  const u = (tm / (moving ? 800 : 1600)) % 1;
+  swimRing(x, water, 30 + u * 22, 9 + u * 7, 0.45 * (1 - u));
+  swimRing(x, water, 30, 9, 0.8, "back");
 
-  // arms: the two take turns (one reaches while the other pulls)
-  const arms = [-1, 1].map((n) => {
-    const a = ph + (n > 0 ? Math.PI : 0);
-    if (!moving) return { x: n * (34 + Math.sin(ph) * 6), y: -4 + Math.cos(ph) * 2, under: false };
-    if (side) return { x: side * (8 + Math.cos(a) * 34), y: -6 - Math.max(0, Math.sin(a)) * 22 + (n > 0 ? 3 : -3), under: Math.sin(a) < 0 };
-    const fwd = player.dir === "up" ? -1 : 1;
-    return { x: n * (34 + Math.max(0, Math.sin(a)) * 6), y: -6 + fwd * Math.cos(a) * 14 - Math.max(0, Math.sin(a)) * 10, under: Math.sin(a) < 0 };
-  });
-
-  swimArm(px + arms[0].x, water + arms[0].y, arms[0].under);   // far arm, behind the body
-
-  // head and shoulders
   ctx.save();
-  ctx.translate(Math.round(px), water);
-  ctx.rotate(side * (moving ? 0.28 : 0.04) + (moving && !side ? Math.sin(ph) * 0.06 : 0));
   ctx.beginPath();
-  ctx.rect(-dw, -SPRITE_H, dw * 2, SPRITE_H);               // nothing is drawn below the water
+  ctx.rect(x - dw, water - SPRITE_H, dw * 2, SPRITE_H);
   ctx.clip();
   ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(sprite, IDLE_FRAME * fw, DIR_ROW[player.dir] * fh, fw, srcH, -dw / 2, -dstH + bob + 3, dw, dstH);
-  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(sprite, IDLE_FRAME * fw, row, fw, fh, x - dw / 2, top, dw, SPRITE_H);
   ctx.restore();
 
-  swimArm(px + arms[1].x, water + arms[1].y, arms[1].under);   // near arm, in front
+  // faint body just under the surface
+  const under = water - top;                                // how much of the picture is above water
+  const cut = fh * under / SPRITE_H;
+  ctx.globalAlpha = 0.18;
+  ctx.drawImage(sprite, IDLE_FRAME * fw, row + cut, fw, fh - cut, x - dw / 2, water, dw, SPRITE_H - under);
+  ctx.globalAlpha = 1;
+  ctx.imageSmoothingEnabled = false;
 
-  // foam along the water line
-  ctx.fillStyle = "rgba(235,255,250,0.85)";
-  for (let i = -3; i <= 3; i++) {
-    const w = 10 + ((i + 3) * 7) % 7;
-    ctx.fillRect(Math.round(px + i * 11 + Math.sin(tm / 220 + i) * 3 - w / 2), water + (i & 1) * 3 - 1, w, 3);
-  }
+  swimRing(x, water, 30, 9, 0.95, "front");
 
-  // splashes from the kicking feet
-  if (moving) {
-    const bx = side ? -side * 46 : 0;
-    const by = side ? 0 : player.dir === "up" ? 18 : -dstH * 0.15;
-    for (let i = 0; i < 4; i++) {
-      const u = (tm / 260 + i * 0.25) % 1;
-      ctx.globalAlpha = 1 - u;
-      ctx.fillRect(Math.round(px + bx + (i - 1.5) * 9), Math.round(water + by - Math.sin(u * Math.PI) * 14), 5, 5);
-    }
-    ctx.globalAlpha = 1;
+  // paddling: little splashes, one hand and then the other
+  if (moving && step % 2 === 0) {
+    const n = step === 0 ? -1 : 1;
+    const side = player.dir === "left" || player.dir === "right";
+    const hx = x + (side ? (player.dir === "left" ? -1 : 1) * (n > 0 ? 30 : 18) : n * 32);
+    const hy = water + (side ? n * 6 : 0);
+    ctx.fillStyle = "#e8fbf8";
+    ctx.fillRect(hx - 6, hy - 2, 12, 4);
+    ctx.fillRect(hx - 8, hy - 10, 4, 4);
+    ctx.fillRect(hx + 4, hy - 12, 4, 4);
   }
 }
 
