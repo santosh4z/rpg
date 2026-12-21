@@ -1,5 +1,6 @@
-/* ================= WOOD v2: axe, logs, planks =================
+/* ================= WOOD v3: axe, logs, planks, bushes =================
    - Select the Stone Axe, face a tree, press A -> chop. Bigger trees take more hits.
+   - The axe also cuts bushes (2 hits): they drop fiber / berries (sometimes a stick).
    - Logs slide to you. 1 Log -> 2 Planks (recipes).
    - Select a Log or Plank: A places a square block in front of you,
      or TAP the ground (within reach) to place it exactly where you tap.
@@ -8,7 +9,7 @@
    Loaded after game.js (index.html). */
 
 /* ---------- tuning numbers ---------- */
-const SWING_MS = 440;          // length of one axe swing
+const SWING_MS = 480;          // length of one axe swing
 const HIT_AT = 0.56;           // the axe touches at this point of the swing (0..1)
 const FALL_MS = 1000;          // how long a tree takes to fall
 const CHOP_REACH = 80;         // how far from the trunk your axe reaches
@@ -20,6 +21,7 @@ const TREE_HITS = [6, 4, 9, 6, 3];
 const TREE_LOGS = [3, 2, 5, 3, 2];
 // Hits with the axe to take a placed block back
 const BLOCK_HITS = { log: 2, plank: 1 };
+const BUSH_HITS = 2;           // hits to cut a bush
 const HELD_SIZE = 40;          // size of an item in the hand
 const AXE_SIZE = 64;           // size of the axe (in the hand and while swinging)
 
@@ -97,6 +99,7 @@ let fallers = [];                // trees that are falling right now
 let particles = [];
 let treeHits = new Map();        // tile number -> hits so far
 let pieceHits = new Map();       // block key -> hits so far
+let bushHits = new Map();        // bush tile number -> hits so far
 let shake = { no: -1, t0: 0, dir: 1 };
 let pieceShake = { key: "", t0: 0 };
 let hpBar = null;                // little health bar of the tree you are chopping
@@ -104,7 +107,7 @@ const _setWorldSeed = setWorldSeed;
 setWorldSeed = function (text) {
   _setWorldSeed(text);
   World.edits = new Map(); placed = new Map(); drops = []; fallers = []; particles = [];
-  treeHits = new Map(); pieceHits = new Map(); hpBar = null;
+  treeHits = new Map(); pieceHits = new Map(); bushHits = new Map(); hpBar = null;
   swing.t0 = 0;
 };
 
@@ -130,50 +133,72 @@ function drawItemIcon(kind, cx, cy, size, rot) {
 }
 
 /* ---------- axe swing + item in hand ---------- */
-const swing = { t0: 0, dir: "right", hit: false, target: null };
+const swing = { t0: 0, dir: "right", hit: false, target: null, contact: null };
 function swingActive() { return swing.t0 > 0 && performance.now() - swing.t0 < SWING_MS; }
 
 const AXE_ICON = ITEM_ICONS.axe;               // axe.png (grip bottom left, head top right)
-// Where the hand is, relative to the feet
-const HAND = { right: [28, -50], left: [-28, -50], down: [24, -46], up: [-22, -52] };
+// Hand position relative to the feet: [carried, raised over the head, end of the chop].
+// (left is the mirror image of right)
+const HAND_PATH = {
+  right: [[28, -50], [6, -112], [54, -32]],
+  left:  [[28, -50], [6, -112], [54, -32]],
+  down:  [[24, -46], [12, -112], [24, -26]],
+  up:    [[-22, -52], [-12, -112], [-20, -40]],
+};
+const HAND = { right: [28, -50], left: [-28, -50], down: [24, -46], up: [-22, -52] };   // the hand when carrying
 // Axe angle (degrees): carried, raised, end of the strike
 const SWING_ANG = {
-  right: [-60, -135, 35], left: [-60, -135, 35],   // (left is drawn mirrored)
-  down: [-70, -125, 60],  up: [-70, -125, 60],
+  right: [-60, -150, 42], left: [-60, -150, 42],
+  down: [-70, -135, 72],  up: [-70, -135, 72],
 };
 const easeOut = (t) => 1 - (1 - t) * (1 - t);
 const easeIn = (t) => t * t;
 const lerpN = (a, b, t) => a + (b - a) * t;
 
-function swingAngle(p, dir) {
-  const [a0, a1, a2] = SWING_ANG[dir];
+// One value that goes  a0 (rest) -> a1 (wind up) -> a2 (strike) -> stays -> back to a0
+function swingBlend(p, a0, a1, a2) {
   if (p < 0.34) return lerpN(a0, a1, easeOut(p / 0.34));
   if (p < HIT_AT) return lerpN(a1, a2, easeIn((p - 0.34) / (HIT_AT - 0.34)));
   if (p < 0.72) return a2;
   return lerpN(a2, a0, easeOut((p - 0.72) / 0.28));
 }
+function swingAngle(p, dir) { const a = SWING_ANG[dir]; return swingBlend(p, a[0], a[1], a[2]); }
+
+// Where the hand is at progress p (on screen, relative to the feet), already mirrored for left
+function handAt(p, d) {
+  const h = HAND_PATH[d], sgn = d === "left" ? -1 : 1;
+  return { x: sgn * swingBlend(p, h[0][0], h[1][0], h[2][0]), y: swingBlend(p, h[0][1], h[1][1], h[2][1]) };
+}
+
 function startSwing(target) {
   swing.t0 = performance.now();
   swing.dir = player.dir;
   swing.hit = false;
   swing.target = target;
+  swing.contact = target && target.contact ? target.contact : null;
+  keys.run = false;
   stopMovingKeys();
 }
 function stopMovingKeys() { keys.up = keys.down = keys.left = keys.right = false; }
 
+// The whole body moves with the chop: crouch + step back, then lunge forward
 function swingPose() {
   const p = (performance.now() - swing.t0) / SWING_MS;
-  let lean = 0, squash = 1;
-  if (p < 0.34) { lean = -0.07 * easeOut(p / 0.34); squash = 1 + 0.03 * p; }
-  else if (p < HIT_AT) { const q = easeIn((p - 0.34) / (HIT_AT - 0.34)); lean = lerpN(-0.07, 0.15, q); squash = lerpN(1.01, 0.95, q); }
-  else if (p < 0.72) { lean = 0.15; squash = 0.95; }
-  else { const q = easeOut((p - 0.72) / 0.28); lean = lerpN(0.15, 0, q); squash = lerpN(0.95, 1, q); }
-  return { p, lean, squash };
+  const d = swing.dir, v = DIRV[d];
+  const lungeAmt = swingBlend(p, 0, -7, 13);                   // back, then forward
+  const lunge = (d === "up" || d === "down") ? 0.6 : 1;
+  const lean = swingBlend(p, 0, -0.10, 0.20);                  // tips back, then forward
+  const squash = swingBlend(p, 1, 1.05, 0.93);                 // stretches up, then crouches
+  const rise = swingBlend(p, 0, -6, 4);                        // up on the wind up, down on the hit
+  // which leg is forward: feet apart for the whole chop
+  const idx = p < 0.12 ? 1 : p < HIT_AT ? 0 : p < 0.82 ? 2 : 1;
+  return { p, lean, squash, idx, ox: v[0] * lungeAmt * lunge, oy: v[1] * lungeAmt * lunge + rise };
 }
 
 // The axe, drawn with its grip at (hx, hy), pointing at angle `ang`
-function drawAxeAt(hx, hy, ang, sgn, size) {
+function drawAxeAt(hx, hy, ang, sgn, size, alpha) {
   ctx.save();
+  if (alpha !== undefined) ctx.globalAlpha = alpha;
   ctx.translate(hx, hy);
   ctx.scale(sgn, 1);
   ctx.rotate(((ang + 48) * Math.PI) / 180);        // axe.png points up-right (about -48 degrees)
@@ -209,41 +234,68 @@ drawPlayer = function () {
   const showHeld = s && !swinging;
   if (showHeld && player.dir === "up") drawHeld(s);            // facing away: the item is behind the body
   if (swinging) {
-    const { lean, squash } = swingPose();
+    const { lean, squash, idx, ox, oy } = swingPose();
     const d = swing.dir, sgn = d === "left" ? -1 : 1;
-    const feetX = Math.round(player.x - camera.x), feetY = Math.round(player.y + player.r - camera.y);
+    const feetX = Math.round(player.x - camera.x + ox), feetY = Math.round(player.y + player.r - camera.y + oy);
+    // use a walking picture (feet apart) so the legs show a real stance
+    const mv = player.moving, ds = player.dist, rn = keys.run;
+    player.moving = true; player.dist = idx * STEP_DIST + 1; keys.run = false;
     ctx.save();
     ctx.translate(feetX, feetY);
-    if (d === "up" || d === "down") ctx.scale(1, squash); else ctx.rotate(lean * sgn);
-    ctx.translate(-feetX, -feetY);
+    if (d === "up" || d === "down") ctx.scale(1 + (1 - squash) * 0.6, squash); else ctx.rotate(lean * sgn);
+    ctx.translate(-(feetX - ox), -(feetY - oy));
     _drawPlayer();
     ctx.restore();
+    player.moving = mv; player.dist = ds; keys.run = rn;
   } else {
     _drawPlayer();
   }
   if (showHeld && player.dir !== "up") drawHeld(s);
 };
 
-// The swinging axe is drawn after everything else, so trees never hide it
+// The swinging axe, the speed trail and the hit flash are drawn after everything else
 function drawAxeOverlay() {
   if (!swingActive()) return;
-  const { p, lean } = swingPose();
+  const { p, ox, oy } = swingPose();
   const d = swing.dir, sgn = d === "left" ? -1 : 1;
-  const feetX = Math.round(player.x - camera.x), feetY = Math.round(player.y + player.r - camera.y);
-  const ang = swingAngle(p, d), hand = HAND[d];
-  const hx = feetX + hand[0] + lean * sgn * 40, hy = feetY + hand[1] - (p > 0.34 && p < 0.7 ? 4 : 0);
+  const feetX = Math.round(player.x - camera.x + ox), feetY = Math.round(player.y + player.r - camera.y + oy);
+  const hand = handAt(p, d), hx = feetX + hand.x, hy = feetY + hand.y;
+  const ang = swingAngle(p, d);
+  if (p > 0.3 && p < HIT_AT + 0.1) {                  // speed trail: faint copies of the axe a moment ago
+    for (let k = 3; k >= 1; k--) {
+      const pk = p - k * 0.03;
+      if (pk < 0.3) continue;
+      const hh = handAt(pk, d);
+      drawAxeAt(feetX + hh.x, feetY + hh.y, swingAngle(pk, d), sgn, AXE_SIZE, 0.16 * (4 - k));
+    }
+  }
   if (p > 0.34 && p < 0.78) {                         // white "whoosh" arc
-    const a = Math.max(0, 1 - Math.abs(p - 0.52) / 0.26) * 0.55;
+    const a = Math.max(0, 1 - Math.abs(p - 0.52) / 0.26) * 0.5;
     ctx.save();
-    ctx.translate(hx, hy); ctx.scale(sgn, 1);
+    ctx.translate(feetX + HAND_PATH[d][0][0] * sgn, feetY - 70); ctx.scale(sgn, 1);
     ctx.strokeStyle = "rgba(255,255,255," + a.toFixed(2) + ")";
     ctx.lineCap = "round";
-    const R = AXE_SIZE * 0.95, end = (Math.min(ang, 40) * Math.PI) / 180;
-    ctx.lineWidth = 7; ctx.beginPath(); ctx.arc(0, 0, R, (-135 * Math.PI) / 180, end - 0.15); ctx.stroke();
-    ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, R * 0.78, (-125 * Math.PI) / 180, end - 0.25); ctx.stroke();
+    const R = AXE_SIZE * 1.15, end = (Math.min(ang, 50) * Math.PI) / 180;
+    ctx.lineWidth = 7; ctx.beginPath(); ctx.arc(0, 0, R, (-150 * Math.PI) / 180, end - 0.15); ctx.stroke();
+    ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(0, 0, R * 0.8, (-140 * Math.PI) / 180, end - 0.3); ctx.stroke();
     ctx.restore();
   }
   drawAxeAt(hx, hy, ang, sgn, AXE_SIZE);
+  // flash where the axe hits
+  if (swing.contact && p >= HIT_AT && p < HIT_AT + 0.16) {
+    const t = (p - HIT_AT) / 0.16;
+    const cx = Math.round(swing.contact.x - camera.x), cy = Math.round(swing.contact.y - camera.y);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.globalAlpha = 1 - t;
+    ctx.strokeStyle = "#fff6c8"; ctx.lineWidth = 4; ctx.lineCap = "round";
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + 0.3, r0 = 8 + 10 * t, r1 = 18 + 34 * t;
+      ctx.beginPath(); ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0); ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1); ctx.stroke();
+    }
+    ctx.fillStyle = "#ffffff"; ctx.beginPath(); ctx.arc(0, 0, 12 * (1 - t), 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
 }
 
 /* ---------- finding something to chop ---------- */
@@ -263,7 +315,23 @@ function findTreeInFront() {
       if (getCh(c, r) !== "T") continue;
       const t = trunkOf(c, r);
       const d = Math.hypot(t.x - hx, t.y - hy);
-      if (d < bd) { bd = d; best = { c, r, x: t.x, y: t.y }; }
+      if (d < bd) { bd = d; best = { c, r, x: t.x, y: t.y, d }; }
+    }
+  }
+  return best;
+}
+// A bush the axe can reach
+function findBushInFront() {
+  const v = DIRV[player.dir];
+  const hx = player.x + v[0] * 45, hy = player.y + 30 + v[1] * 45;
+  const pc = Math.floor(player.x / TILE), pr = Math.floor(player.y / TILE);
+  let best = null, bd = 64;
+  for (let r = pr - 2; r <= pr + 2; r++) {
+    for (let c = pc - 2; c <= pc + 2; c++) {
+      if (getCh(c, r) !== "#") continue;
+      const bx = (c + 0.5) * TILE, by = (r + 0.65) * TILE;
+      const d = Math.hypot(bx - hx, by - hy);
+      if (d < bd) { bd = d; best = { c, r, x: bx, y: by, d }; }
     }
   }
   return best;
@@ -339,10 +407,10 @@ function treeLanded(f) {
 // Tree wiggles when hit
 const _drawObject = drawObject;
 drawObject = function (g, tile, col, row, camX, camY) {
-  if (tile.sprite === "tree" && shake.no === tileNo(col, row)) {
+  if ((tile.sprite === "tree" || tile.sprite === "bush") && shake.no === tileNo(col, row)) {
     const age = performance.now() - shake.t0;
     if (age < 420) {
-      const amp = 0.07 * (1 - age / 420);
+      const amp = (tile.sprite === "bush" ? 0.14 : 0.07) * (1 - age / 420);
       const rot = Math.sin(age / 28) * amp + shake.dir * 0.02 * (1 - age / 420);
       const off = treeOffset(col, row);
       const bx = Math.round((col + 0.5) * TILE - camX + off.x), by = Math.round(objectBaseY(row, col) - camY);
@@ -378,7 +446,41 @@ function hitPiece(key) {
 
 function applyHit() {
   const t = swing.target || {};
-  if (t.type === "piece") hitPiece(t.key); else hitTree();
+  const v = DIRV[swing.dir];
+  particleBurst(player.x + v[0] * 22, player.y + player.r, 4, "dust");     // dust at the feet from the stamp
+  if (t.type === "piece") hitPiece(t.key);
+  else if (t.type === "bush") hitBush();
+  else hitTree();
+}
+
+/* ---------- cutting bushes ---------- */
+function hitBush() {
+  const b = findBushInFront();
+  if (!b) return;
+  const no = tileNo(b.c, b.r);
+  const n = (bushHits.get(no) || 0) + 1;
+  const side = player.x < b.x ? 1 : -1;
+  shake = { no, t0: performance.now(), dir: side };
+  particleBurst(b.x, b.y - 30, 7, "leaf");
+  if (n < BUSH_HITS) { bushHits.set(no, n); return; }
+  bushHits.delete(no);
+  cutBush(b, side);
+}
+function cutBush(b, side) {
+  const fr = pickFrame(SPRITES.bush, b.c, b.r);
+  const red = RED_BUSH_FRAMES.includes(fr);
+  const now = performance.now();
+  fallers.push({ sprite: "bush", c: b.c, r: b.r, x: b.x, y: b.y, t0: now, frame: fr, k: sizeFactor(SPRITES.bush, b.c, b.r), side });
+  World.edits.set(tileNo(b.c, b.r), ".");
+  particleBurst(b.x, b.y - 20, 14, "leaf");
+  particleBurst(b.x, b.y, 5, "dust");
+  const h = hash(b.c * 11 + 3, b.r * 5 + 9);
+  const list = [red ? "berry" : "fiber"];
+  if (h % 2) list.push(red ? "berry" : "fiber");        // 1 or 2 of the main item
+  if (((h >>> 4) % 100) < 35) list.push("stick");        // sometimes a stick too
+  list.forEach((kind, i) => {
+    drops.push({ kind, x: b.x + (i % 2 ? 30 : -26), y: b.y + 8 + i * 8, sx: b.x, sy: b.y - 40, t0: now + 80 + i * 70 });
+  });
 }
 
 /* ---------- falling tree, ground items, particles ---------- */
@@ -397,6 +499,22 @@ function drawFaller(f) {
   ctx.imageSmoothingEnabled = true;
   ctx.translate(Math.round(f.x - camera.x), Math.round(f.y + 8 - camera.y));
   ctx.rotate((f.side * ang * Math.PI) / 180);
+  ctx.drawImage(sp.image, f.frame * sp.fw, 0, sp.fw, sp.fh, Math.round(-dw / 2), Math.round(-dh), Math.round(dw), Math.round(dh));
+  ctx.restore();
+  ctx.imageSmoothingEnabled = false;
+}
+// A cut bush tips over and fades
+function drawBushCut(f) {
+  const sp = SPRITES.bush;
+  if (!sp.ready) return;
+  const p = Math.min(1, (performance.now() - f.t0) / 380);
+  const dw = sp.fw * f.k, dh = sp.fh * f.k;
+  ctx.save();
+  ctx.globalAlpha = 1 - p;
+  ctx.imageSmoothingEnabled = true;
+  ctx.translate(Math.round(f.x - camera.x), Math.round(objectBaseY(f.r, f.c) - camera.y));
+  ctx.rotate(f.side * easeOut(p) * 0.6);
+  ctx.scale(1 - 0.25 * p, 1 - 0.45 * p);
   ctx.drawImage(sp.image, f.frame * sp.fw, 0, sp.fw, sp.fh, Math.round(-dw / 2), Math.round(-dh), Math.round(dw), Math.round(dh));
   ctx.restore();
   ctx.imageSmoothingEnabled = false;
@@ -589,8 +707,13 @@ interact = function () {
   const s = selectedItem();
   if (s && s.kind === "axe") {
     const pc = pieceInReach();
-    if (pc) { startSwing({ type: "piece", key: pc.key }); return; }      // take a block back
-    if (findTreeInFront()) { startSwing({ type: "tree" }); return; }     // chop
+    if (pc) {                                                             // take a block back
+      startSwing({ type: "piece", key: pc.key, contact: { x: (pc.cx + 0.5) * BLOCK, y: (pc.cy + 0.5) * BLOCK } });
+      return;
+    }
+    const tr = findTreeInFront(), bu = findBushInFront();
+    if (tr && (!bu || tr.d <= bu.d)) { startSwing({ type: "tree", contact: { x: tr.x, y: tr.y - 45 } }); return; }   // chop
+    if (bu) { startSwing({ type: "bush", contact: { x: bu.x, y: bu.y - 25 } }); return; }                            // cut a bush
   } else if (s && (s.kind === "log" || s.kind === "plank")) {
     if (usePlaceable(s.kind)) return;
   }
@@ -668,7 +791,10 @@ drawObjects = function () {
       }
     }
   }
-  for (const f of fallers) items.push({ y: f.y + 20, x: f.x / TILE, draw: () => drawFaller(f) });
+  for (const f of fallers) {
+    if (f.sprite === "bush") items.push({ y: objectBaseY(f.r, f.c), x: f.c, draw: () => drawBushCut(f) });
+    else items.push({ y: f.y + 20, x: f.x / TILE, draw: () => drawFaller(f) });
+  }
   for (const d of drops) items.push({ y: dropPos(d).t < 1 ? d.y + 200 : d.y, x: d.x / TILE, draw: () => drawDrop(d) });
   items.push({ y: player.y + player.r, x: player.x / TILE, draw: drawPlayer });
   items.sort((a, b) => (a.y - b.y) || (a.x - b.x));
@@ -676,7 +802,7 @@ drawObjects = function () {
   drawParticles();
   drawAxeOverlay();
   drawHpBar();
-  fallers = fallers.filter((f) => performance.now() - f.t0 < FALL_MS + 650);
+  fallers = fallers.filter((f) => performance.now() - f.t0 < (f.sprite === "bush" ? 450 : FALL_MS + 650));
 };
 
 // A see-through block shows where the next one will go (green = fits, red = does not)
@@ -729,8 +855,8 @@ applySaveData = function (d) {
       }
     }
   });
-  drops = (Array.isArray(d.drops) ? d.drops : []).filter((q) => q && PIECE_IMG[q.kind] && isFinite(q.x) && isFinite(q.y))
+  drops = (Array.isArray(d.drops) ? d.drops : []).filter((q) => q && isItemKind(q.kind) && isFinite(q.x) && isFinite(q.y))
     .map((q) => ({ kind: q.kind, x: q.x, y: q.y, sx: q.x, sy: q.y, t0: 0 }));
-  fallers = []; particles = []; treeHits = new Map(); pieceHits = new Map(); hpBar = null;
+  fallers = []; particles = []; treeHits = new Map(); pieceHits = new Map(); bushHits = new Map(); hpBar = null;
   resetSmooth();
 };
