@@ -294,6 +294,7 @@ function drawHeld(s) {
 
 const _drawPlayer = drawPlayer;
 drawPlayer = function () {
+  if (isSwimming()) { _drawPlayer(); return; }   // hands are busy: no held item while swimming
   const s = state === "play" ? selectedItem() : null;
   const swinging = swingActive();
   const showHeld = s && !swinging;
