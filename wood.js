@@ -20,15 +20,21 @@ const TREE_HITS = [6, 4, 9, 6, 3];
 // Logs a tree drops, by tree picture
 const TREE_LOGS = [3, 2, 5, 3, 2];
 // Hits with the axe to take a placed block back
-const BLOCK_HITS = { log: 2, plank: 1 };
+const BLOCK_HITS = { log: 2, plank: 1, door: 2, floor: 1, roof: 1 };
 const BUSH_HITS = 2;           // hits to cut a bush
-const HELD_SIZE = 40;          // size of an item in the hand
-const AXE_SIZE = 64;           // size of the axe (in the hand and while swinging)
+const HELD_SIZE = 26;          // size of an item in the hand
+const AXE_SIZE = 46;           // size of the axe (in the hand and while swinging)
 
 /* ---------- the extra items ---------- */
 CRAFTED.log   = { label: "Log",   icon: "🪵" };
 CRAFTED.plank = { label: "Plank", icon: "🟫" };
 RECIPES.push({ out: "plank", n: 2, in: ["log"] });
+CRAFTED.floor = { label: "Floor", icon: "▦" };
+CRAFTED.door  = { label: "Door",  icon: "🚪" };
+CRAFTED.roof  = { label: "Roof",  icon: "🔺" };
+RECIPES.push({ out: "floor", n: 4, in: ["plank", "plank"] });
+RECIPES.push({ out: "door",  n: 1, in: ["plank", "plank", "plank"] });
+RECIPES.push({ out: "roof",  n: 4, in: ["plank", "fiber", "fiber"] });
 
 function woodCanvas(w, h, fn) {
   const c = document.createElement("canvas");
@@ -80,6 +86,43 @@ const PIECE_IMG = {
   log: woodCanvas(BLOCK, BLOCK, (g) => g.drawImage(BLOCK_ART.log, 0, 0, BLOCK, BLOCK)),
   plank: woodCanvas(BLOCK, BLOCK, (g) => g.drawImage(BLOCK_ART.plank, 0, 0, BLOCK, BLOCK)),
 };
+
+const WALL_H = 34;             // how tall walls look
+const floorArt = woodCanvas(BLOCK, BLOCK, (g) => {
+  px(g, "#9a6a3a", 0, 0, 50, 50);
+  for (let i = 0; i < 5; i++) {
+    px(g, i % 2 ? "#a8774a" : "#946234", 0, i * 10, 50, 9);
+    px(g, "#6e4522", 0, i * 10 + 9, 50, 1);
+    px(g, "#6e4522", (i * 17 + 8) % 50, i * 10, 1, 9);
+  }
+});
+const roofArt = woodCanvas(BLOCK, BLOCK, (g) => {
+  px(g, "#8e3b2c", 0, 0, 50, 50);
+  for (let row = 0; row < 5; row++) {
+    for (let x = -(row % 2) * 6; x < 50; x += 12) {
+      px(g, "#b4533c", x + 1, row * 10, 10, 8);
+      px(g, "#cf6c4e", x + 1, row * 10, 10, 2);
+    }
+    px(g, "#5e241b", 0, row * 10 + 8, 50, 2);
+  }
+});
+const doorArt = (open) => woodCanvas(BLOCK, BLOCK + WALL_H, (g) => {
+  px(g, "#4a2f14", 0, 0, 50, 84);
+  px(g, "#c4914a", 3, 3, 44, 30);                       // beam above the door
+  px(g, "#1c120a", 7, 36, 36, 48);
+  const w = open ? 8 : 34;
+  px(g, "#a86b30", 8, 37, w, 47);
+  px(g, "#c98a48", 8, 37, 3, 47);
+  if (!open) { px(g, "#7c4a1e", 24, 37, 2, 47); px(g, "#ffd968", 34, 61, 4, 4); }
+});
+const DOOR_IMG = [doorArt(false), doorArt(true)];
+ITEM_ICONS.floor = woodCanvas(32, 32, (g) => g.drawImage(floorArt, 0, 0, 32, 32));
+ITEM_ICONS.roof = woodCanvas(32, 32, (g) => g.drawImage(roofArt, 0, 0, 32, 32));
+ITEM_ICONS.door = woodCanvas(32, 32, (g) => g.drawImage(DOOR_IMG[0], 6, 0, 20, 32));
+PIECE_IMG.floor = floorArt; PIECE_IMG.roof = roofArt; PIECE_IMG.door = DOOR_IMG[0];
+let floors = new Map(), roofs = new Map();
+const mapFor = (kind) => (kind === "floor" ? floors : kind === "roof" ? roofs : placed);
+const isPlaceable = (kind) => ["log", "plank", "door", "floor", "roof"].includes(kind);
 
 /* ---------- world changes (cut trees become grass) ---------- */
 World.edits = new Map();
@@ -140,12 +183,12 @@ const AXE_ICON = ITEM_ICONS.axe;               // axe.png (grip bottom left, hea
 // Hand position relative to the feet: [carried, raised over the head, end of the chop].
 // (left is the mirror image of right)
 const HAND_PATH = {
-  right: [[28, -50], [6, -112], [54, -32]],
-  left:  [[28, -50], [6, -112], [54, -32]],
-  down:  [[24, -46], [12, -112], [24, -26]],
-  up:    [[-22, -52], [-12, -112], [-20, -40]],
+  right: [[5, -32], [-4, -92], [34, -30]],
+  left:  [[5, -32], [-4, -92], [34, -30]],
+  down:  [[23, -32], [10, -96], [18, -20]],
+  up:    [[-23, -32], [-10, -96], [-18, -34]],
 };
-const HAND = { right: [28, -50], left: [-28, -50], down: [24, -46], up: [-22, -52] };   // the hand when carrying
+const HAND = { right: [5, -32], left: [-5, -32], down: [23, -32], up: [-23, -32] };   // the real hands in player.png
 // Axe angle (degrees): carried, raised, end of the strike
 const SWING_ANG = {
   right: [-60, -150, 42], left: [-60, -150, 42],
@@ -216,15 +259,22 @@ function heldBob() {
   return -Math.abs(Math.sin(player.dist / STEP_DIST * Math.PI)) * 3;
 }
 
-// Draws the selected item in the player's hand
+// Draws the selected item in the player's hand, with the fingers on top of it
 function drawHeld(s) {
   const d = player.dir, sgn = d === "left" ? -1 : 1;
   const feetX = Math.round(player.x - camera.x), feetY = Math.round(player.y + player.r - camera.y);
   const h = HAND[d], bob = heldBob();
-  const hx = feetX + h[0], hy = feetY + h[1] + bob;
-  if (s.kind === "axe") { drawAxeAt(hx, hy, SWING_ANG[d][0], sgn, AXE_SIZE); return; }
-  const tilt = (d === "up" ? -0.2 : 0.2) * sgn;
-  drawItemIcon(s.kind, hx + (d === "up" || d === "down" ? 0 : sgn * 6), hy + 6, HELD_SIZE, tilt);
+  ctx.save();
+  ctx.translate(feetX, feetY);
+  ctx.rotate(runLeanLast * runBlend);              // lean with the body while running
+  const hx = h[0], hy = h[1] + bob;
+  if (s.kind === "axe") drawAxeAt(hx, hy, SWING_ANG[d][0], sgn, AXE_SIZE);
+  else drawItemIcon(s.kind, hx + sgn * 2, hy - 5, HELD_SIZE, 0.15 * sgn);
+  if (d !== "up") {                                // little fist wrapped around the item
+    ctx.fillStyle = "#24140c"; ctx.fillRect(hx - 5, hy - 4, 10, 9);
+    ctx.fillStyle = "#f0b886"; ctx.fillRect(hx - 3, hy - 2, 6, 5);
+  }
+  ctx.restore();
 }
 
 const _drawPlayer = drawPlayer;
@@ -272,7 +322,7 @@ function drawAxeOverlay() {
   if (p > 0.34 && p < 0.78) {                         // white "whoosh" arc
     const a = Math.max(0, 1 - Math.abs(p - 0.52) / 0.26) * 0.5;
     ctx.save();
-    ctx.translate(feetX + HAND_PATH[d][0][0] * sgn, feetY - 70); ctx.scale(sgn, 1);
+    ctx.translate(feetX + HAND_PATH[d][0][0] * sgn, feetY - 55); ctx.scale(sgn, 1);
     ctx.strokeStyle = "rgba(255,255,255," + a.toFixed(2) + ")";
     ctx.lineCap = "round";
     const R = AXE_SIZE * 1.15, end = (Math.min(ang, 50) * Math.PI) / 180;
@@ -337,13 +387,14 @@ function findBushInFront() {
   return best;
 }
 // A placed block the axe can reach (nearest one in front)
-function pieceInReach() {
+function pieceInReach(maps) {
   const v = DIRV[player.dir];
-  const ox = player.x, oy = player.y + 18;
-  for (let d = 20; d <= 100; d += 10) {
-    const cx = Math.floor((ox + v[0] * d) / BLOCK), cy = Math.floor((oy + v[1] * d) / BLOCK);
-    const key = cellKey(cx, cy);
-    if (placed.has(key)) return { cx, cy, key };
+  for (const m of maps || [placed]) {
+    for (let d = 0; d <= 100; d += 10) {
+      const cx = Math.floor((player.x + v[0] * d) / BLOCK), cy = Math.floor((player.y + 18 + v[1] * d) / BLOCK);
+      const key = cellKey(cx, cy);
+      if (m.has(key)) return { cx, cy, key, map: m };
+    }
   }
   return null;
 }
@@ -425,8 +476,8 @@ drawObject = function (g, tile, col, row, camX, camY) {
 };
 
 /* ---------- hitting a placed block (only the axe takes it back) ---------- */
-function hitPiece(key) {
-  const kind = placed.get(key);
+function hitPiece(key, map) {
+  const kind = map.get(key);
   if (!kind) return;
   const [cx, cy] = key.split(",").map(Number);
   const mx = (cx + 0.5) * BLOCK, my = (cy + 0.5) * BLOCK;
@@ -438,7 +489,7 @@ function hitPiece(key) {
     return;
   }
   pieceHits.delete(key);
-  placed.delete(key);
+  map.delete(key);
   particleBurst(mx, my, 6, "dust");
   if (addItem(kind, 1) > 0) drops.push({ kind, x: mx, y: my, sx: mx, sy: my - 30, t0: performance.now() });   // bag full: it drops on the ground
   else showToast("+1 " + itemLabel(kind));
@@ -448,7 +499,7 @@ function applyHit() {
   const t = swing.target || {};
   const v = DIRV[swing.dir];
   particleBurst(player.x + v[0] * 22, player.y + player.r, 4, "dust");     // dust at the feet from the stamp
-  if (t.type === "piece") hitPiece(t.key);
+  if (t.type === "piece") hitPiece(t.key, t.map);
   else if (t.type === "bush") hitBush();
   else hitTree();
 }
@@ -648,13 +699,13 @@ function frontCells() {
   }
   return out;
 }
-function frontCell() { return frontCells().find((c) => !placed.has(c.key)) || null; }
+function frontCell() { const s = selectedItem(); const m = mapFor(s && s.kind); return frontCells().find((c) => !m.has(c.key)) || null; }
 
 function putBlock(cx, cy, kind) {
   const s = selectedItem();
   if (!s || s.kind !== kind) return false;
   s.count--; if (s.count <= 0) slots[selSlot] = null;
-  placed.set(cellKey(cx, cy), kind);
+  mapFor(kind).set(cellKey(cx, cy), kind);
   particleBurst((cx + 0.5) * BLOCK, (cy + 0.5) * BLOCK, 4, "dust");
   return true;
 }
@@ -672,7 +723,10 @@ function placeAtTap(wx, wy, kind) {
   const cx = Math.floor(wx / BLOCK), cy = Math.floor(wy / BLOCK);
   const mx = (cx + 0.5) * BLOCK, my = (cy + 0.5) * BLOCK;
   if (Math.hypot(mx - player.x, my - (player.y + 18)) > PLACE_REACH) { showToast("Too far"); return; }
-  if (placed.has(cellKey(cx, cy))) { showToast("Use the axe to take it back"); return; }
+  const rc = cellRect(cx, cy);
+  if ((kind === "log" || kind === "plank") && rc.r > player.x - COL_HALF_W && rc.l < player.x + COL_HALF_W &&
+      rc.b > player.y + COL_TOP && rc.t < player.y + COL_BOTTOM) { showToast("You are standing there"); return; }
+  if (mapFor(kind).has(cellKey(cx, cy))) { showToast("Use the axe to take it back"); return; }
   const why = whyNot(cx, cy);
   if (why) { showToast(why); return; }
   putBlock(cx, cy, kind);
@@ -680,7 +734,7 @@ function placeAtTap(wx, wy, kind) {
 canvas.addEventListener("pointerdown", (e) => {
   if (state !== "play" || invOpen || swingActive()) return;
   const s = selectedItem();
-  if (!s || (s.kind !== "log" && s.kind !== "plank")) return;
+  if (!s || !isPlaceable(s.kind)) return;
   const b = canvas.getBoundingClientRect();
   const x = ((e.clientX - b.left) * VW) / b.width, y = ((e.clientY - b.top) * VH) / b.height;
   if (y >= VH - SLOT - 30) return;                      // that is the item bar
@@ -695,7 +749,7 @@ blocked = function (x, y) {
   const L = x - COL_HALF_W, R = x + COL_HALF_W, T = y + COL_TOP, B = y + COL_BOTTOM;
   const c0 = Math.floor(L / BLOCK), c1 = Math.floor(R / BLOCK);
   const r0 = Math.floor(T / BLOCK), r1 = Math.floor(B / BLOCK);
-  for (let cy = r0; cy <= r1; cy++) for (let cx = c0; cx <= c1; cx++) if (placed.has(cellKey(cx, cy))) return true;
+  for (let cy = r0; cy <= r1; cy++) for (let cx = c0; cx <= c1; cx++) { const k = placed.get(cellKey(cx, cy)); if (k && k !== "door") return true; }
   return false;
 };
 
@@ -708,13 +762,15 @@ interact = function () {
   if (s && s.kind === "axe") {
     const pc = pieceInReach();
     if (pc) {                                                             // take a block back
-      startSwing({ type: "piece", key: pc.key, contact: { x: (pc.cx + 0.5) * BLOCK, y: (pc.cy + 0.5) * BLOCK } });
+      startSwing({ type: "piece", key: pc.key, map: pc.map, contact: { x: (pc.cx + 0.5) * BLOCK, y: (pc.cy + 0.5) * BLOCK } });
       return;
     }
     const tr = findTreeInFront(), bu = findBushInFront();
     if (tr && (!bu || tr.d <= bu.d)) { startSwing({ type: "tree", contact: { x: tr.x, y: tr.y - 45 } }); return; }   // chop
     if (bu) { startSwing({ type: "bush", contact: { x: bu.x, y: bu.y - 25 } }); return; }                            // cut a bush
-  } else if (s && (s.kind === "log" || s.kind === "plank")) {
+    const fl = pieceInReach([roofs, floors]);
+    if (fl) { startSwing({ type: "piece", key: fl.key, map: fl.map, contact: { x: (fl.cx + 0.5) * BLOCK, y: (fl.cy + 0.5) * BLOCK } }); return; }
+  } else if (s && isPlaceable(s.kind)) {
     if (usePlaceable(s.kind)) return;
   }
   _interact();
@@ -757,22 +813,60 @@ function collectLogs() {
 }
 
 /* ---------- drawing everything in the right order ---------- */
-drawObjects = function () {
-  if (placed.size) {
-    const c0 = Math.floor(camera.x / BLOCK) - 1, c1 = Math.ceil((camera.x + VW) / BLOCK) + 1;
-    const r0 = Math.floor(camera.y / BLOCK) - 1, r1 = Math.ceil((camera.y + VH) / BLOCK) + 1;
-    ctx.imageSmoothingEnabled = false;
-    const now = performance.now();
-    for (let cy = r0; cy < r1; cy++) {
-      for (let cx = c0; cx < c1; cx++) {
-        const key = cellKey(cx, cy), kind = placed.get(key);
-        if (!kind) continue;
-        let ox = 0;
-        if (pieceShake.key === key && now - pieceShake.t0 < 250) ox = Math.round(Math.sin((now - pieceShake.t0) / 20) * 3 * (1 - (now - pieceShake.t0) / 250));
-        ctx.drawImage(PIECE_IMG[kind], Math.round(cx * BLOCK - camera.x) + ox, Math.round(cy * BLOCK - camera.y));
-      }
-    }
+function eachVisible(map, fn) {
+  const c0 = Math.floor(camera.x / BLOCK) - 1, c1 = Math.ceil((camera.x + VW) / BLOCK) + 1;
+  const r0 = Math.floor(camera.y / BLOCK) - 1, r1 = Math.ceil((camera.y + VH) / BLOCK) + 3;
+  for (let cy = r0; cy < r1; cy++) for (let cx = c0; cx < c1; cx++) {
+    const key = cellKey(cx, cy), kind = map.get(key);
+    if (kind) fn(cx, cy, kind, key, Math.round(cx * BLOCK - camera.x), Math.round(cy * BLOCK - camera.y));
   }
+}
+function drawWall(cx, cy, kind, key, x, y) {
+  const now = performance.now();
+  if (pieceShake.key === key && now - pieceShake.t0 < 250) x += Math.round(Math.sin((now - pieceShake.t0) / 20) * 3);
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  // see through a wall that stands in front of you
+  if (cy * BLOCK >= player.y + player.r && cy * BLOCK < player.y + 70 && Math.abs((cx + 0.5) * BLOCK - player.x) < 55) ctx.globalAlpha = 0.6;
+  if (kind === "door") {
+    const near = Math.hypot((cx + 0.5) * BLOCK - player.x, (cy + 0.5) * BLOCK - player.y - 18) < 75;
+    ctx.drawImage(DOOR_IMG[near ? 1 : 0], x, y - WALL_H);
+  } else {
+    const art = PIECE_IMG[kind];
+    ctx.drawImage(art, x, y + BLOCK - WALL_H, BLOCK, WALL_H);        // front side
+    ctx.fillStyle = "rgba(20,8,0,0.38)"; ctx.fillRect(x, y + BLOCK - WALL_H, BLOCK, WALL_H);
+    ctx.drawImage(art, x, y - WALL_H);                               // top side
+    ctx.fillStyle = "rgba(255,240,200,0.14)"; ctx.fillRect(x, y - WALL_H, BLOCK, BLOCK);
+  }
+  ctx.restore();
+}
+// Roofs are drawn above everything. The house you are in (or behind) turns see-through.
+function drawRoofs() {
+  if (!roofs.size) return;
+  const open = new Set(), pcx = Math.floor(player.x / BLOCK), pcy = Math.floor((player.y + 18) / BLOCK);
+  const todo = [[pcx, pcy], [pcx, pcy + 1]];
+  while (todo.length && open.size < 400) {
+    const [a, b] = todo.pop(), k = cellKey(a, b);
+    if (open.has(k) || !roofs.has(k)) continue;
+    open.add(k);
+    todo.push([a + 1, b], [a - 1, b], [a, b + 1], [a, b - 1]);
+  }
+  const s = selectedItem(), editing = s && isPlaceable(s.kind);
+  eachVisible(roofs, (cx, cy, kind, key, x, y) => {
+    ctx.save();
+    ctx.globalAlpha = open.has(key) ? 0.18 : editing ? 0.6 : 1;
+    ctx.drawImage(roofArt, x, y - WALL_H);
+    if (!roofs.has(cellKey(cx, cy + 1))) { ctx.fillStyle = "#4a1c14"; ctx.fillRect(x, y + BLOCK - WALL_H, BLOCK, 10); }
+    if (!roofs.has(cellKey(cx, cy - 1))) { ctx.fillStyle = "#e08a66"; ctx.fillRect(x, y - WALL_H, BLOCK, 5); }
+    ctx.restore();
+  });
+}
+
+drawObjects = function () {
+  ctx.imageSmoothingEnabled = false;
+  eachVisible(floors, (cx, cy, kind, key, x, y) => ctx.drawImage(floorArt, x, y));
+  ctx.fillStyle = "rgba(0,0,0,0.25)";
+  eachVisible(placed, (cx, cy, kind, key, x, y) => { if (!placed.has(cellKey(cx, cy + 1))) ctx.fillRect(x + 4, y + BLOCK, BLOCK, 10); });
   drawPlacePreview();
 
   const c0 = Math.floor(camera.x / TILE) - OBJ_MARGIN_X;
@@ -796,11 +890,13 @@ drawObjects = function () {
     else items.push({ y: f.y + 20, x: f.x / TILE, draw: () => drawFaller(f) });
   }
   for (const d of drops) items.push({ y: dropPos(d).t < 1 ? d.y + 200 : d.y, x: d.x / TILE, draw: () => drawDrop(d) });
+  eachVisible(placed, (cx, cy, kind, key, x, y) => items.push({ y: (cy + 1) * BLOCK, x: cx * BLOCK / TILE, draw: () => drawWall(cx, cy, kind, key, x, y) }));
   items.push({ y: player.y + player.r, x: player.x / TILE, draw: drawPlayer });
   items.sort((a, b) => (a.y - b.y) || (a.x - b.x));
   for (const it of items) it.draw();
-  drawParticles();
   drawAxeOverlay();
+  drawRoofs();
+  drawParticles();
   drawHpBar();
   fallers = fallers.filter((f) => performance.now() - f.t0 < (f.sprite === "bush" ? 450 : FALL_MS + 650));
 };
@@ -808,7 +904,7 @@ drawObjects = function () {
 // A see-through block shows where the next one will go (green = fits, red = does not)
 function drawPlacePreview() {
   const s = selectedItem();
-  if (!s || (s.kind !== "log" && s.kind !== "plank") || state !== "play" || invOpen || swingActive()) return;
+  if (!s || !isPlaceable(s.kind) || state !== "play" || invOpen || swingActive()) return;
   const cell = frontCell();
   if (!cell) return;
   const ok = !whyNot(cell.cx, cell.cy);
@@ -834,6 +930,8 @@ getSaveData = function () {
   d.edits = Array.from(World.edits.entries());
   d.placed = Array.from(placed.entries());
   d.block = BLOCK;
+  d.floors = Array.from(floors.keys());
+  d.roofs = Array.from(roofs.keys());
   d.drops = drops.filter((q) => dropPos(q).t >= 1).map((q) => ({ kind: q.kind, x: q.x, y: q.y }));
   return d;
 };
@@ -841,6 +939,8 @@ const _applySaveData = applySaveData;
 applySaveData = function (d) {
   _applySaveData(d);
   World.edits = new Map(Array.isArray(d.edits) ? d.edits.filter((e) => Array.isArray(e) && e[1] === ".") : []);
+  floors = new Map((Array.isArray(d.floors) ? d.floors : []).map((k) => [k, "floor"]));
+  roofs = new Map((Array.isArray(d.roofs) ? d.roofs : []).map((k) => [k, "roof"]));
   placed = new Map();
   (Array.isArray(d.placed) ? d.placed : []).forEach((e) => {
     if (!Array.isArray(e) || !PIECE_IMG[e[1]]) return;
