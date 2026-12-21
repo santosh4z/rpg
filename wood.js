@@ -14,13 +14,13 @@ const HIT_AT = 0.56;           // the axe touches at this point of the swing (0.
 const FALL_MS = 1000;          // how long a tree takes to fall
 const CHOP_REACH = 80;         // how far from the trunk your axe reaches
 const BLOCK = 50;              // size of a placed log / plank (a square). 50 = quarter tile, 100 = full tile
-const PLACE_REACH = 190;       // how far you can tap to place a block
+const PLACE_REACH = 450;       // how far you can tap to place a block
 // Hits to cut a tree, by tree picture (0..4). Bigger trees need more hits.
 const TREE_HITS = [6, 4, 9, 6, 3];
 // Logs a tree drops, by tree picture
 const TREE_LOGS = [3, 2, 5, 3, 2];
 // Hits with the axe to take a placed block back
-const BLOCK_HITS = { log: 2, plank: 1, door: 2, floor: 1, roof: 1 };
+const BLOCK_HITS = { log: 2, plank: 1, door: 2, floor: 1, roof: 1, table: 2 };
 const BUSH_HITS = 2;           // hits to cut a bush
 const HELD_SIZE = 26;          // size of an item in the hand
 const AXE_SIZE = 46;           // size of the axe (in the hand and while swinging)
@@ -31,6 +31,8 @@ CRAFTED.plank = { label: "Plank", icon: "🟫" };
 RECIPES.push({ out: "plank", n: 2, in: ["log"] });
 CRAFTED.floor = { label: "Floor", icon: "▦" };
 CRAFTED.door  = { label: "Door",  icon: "🚪" };
+CRAFTED.table = { label: "Table", icon: "🛠" };
+RECIPES.push({ out: "table", n: 1, in: ["plank", "plank", "plank", "plank"] });
 CRAFTED.roof  = { label: "Roof",  icon: "🔺" };
 RECIPES.push({ out: "floor", n: 4, in: ["plank", "plank"] });
 RECIPES.push({ out: "door",  n: 1, in: ["plank", "plank", "plank"] });
@@ -120,9 +122,22 @@ ITEM_ICONS.floor = woodCanvas(32, 32, (g) => g.drawImage(floorArt, 0, 0, 32, 32)
 ITEM_ICONS.roof = woodCanvas(32, 32, (g) => g.drawImage(roofArt, 0, 0, 32, 32));
 ITEM_ICONS.door = woodCanvas(32, 32, (g) => g.drawImage(DOOR_IMG[0], 6, 0, 20, 32));
 PIECE_IMG.floor = floorArt; PIECE_IMG.roof = roofArt; PIECE_IMG.door = DOOR_IMG[0];
+// crafting table: green work mat and tools on top, drawers on the front
+const TABLE_IMG = woodCanvas(BLOCK, BLOCK + WALL_H, (g) => {
+  px(g, "#3a2412", 0, 0, 50, 84);
+  px(g, "#d9b77a", 2, 2, 46, 46);
+  px(g, "#2f6f62", 7, 7, 36, 36);
+  px(g, "#4b978a", 7, 7, 36, 3);
+  px(g, "#d8dde2", 12, 16, 16, 6); px(g, "#7a4a22", 18, 22, 4, 16);   // hammer
+  px(g, "#e8c24a", 33, 13, 5, 25); px(g, "#3a2412", 33, 34, 5, 4);    // pencil
+  px(g, "#8a5a2e", 3, 52, 44, 30);
+  [6, 27].forEach((x) => { px(g, "#b07a42", x, 56, 17, 20); px(g, "#f0d08a", x + 6, 63, 5, 4); });
+});
+ITEM_ICONS.table = woodCanvas(32, 32, (g) => g.drawImage(TABLE_IMG, 6, 0, 20, 32));
+PIECE_IMG.table = TABLE_IMG;
 let floors = new Map(), roofs = new Map();
 const mapFor = (kind) => (kind === "floor" ? floors : kind === "roof" ? roofs : placed);
-const isPlaceable = (kind) => ["log", "plank", "door", "floor", "roof"].includes(kind);
+const isPlaceable = (kind) => ["log", "plank", "table", "door", "floor", "roof"].includes(kind);
 
 /* ---------- world changes (cut trees become grass) ---------- */
 World.edits = new Map();
@@ -724,22 +739,53 @@ function placeAtTap(wx, wy, kind) {
   const mx = (cx + 0.5) * BLOCK, my = (cy + 0.5) * BLOCK;
   if (Math.hypot(mx - player.x, my - (player.y + 18)) > PLACE_REACH) { showToast("Too far"); return; }
   const rc = cellRect(cx, cy);
-  if ((kind === "log" || kind === "plank") && rc.r > player.x - COL_HALF_W && rc.l < player.x + COL_HALF_W &&
+  if ((kind === "log" || kind === "plank" || kind === "table") && rc.r > player.x - COL_HALF_W && rc.l < player.x + COL_HALF_W &&
       rc.b > player.y + COL_TOP && rc.t < player.y + COL_BOTTOM) { showToast("You are standing there"); return; }
   if (mapFor(kind).has(cellKey(cx, cy))) { showToast("Use the axe to take it back"); return; }
   const why = whyNot(cx, cy);
   if (why) { showToast(why); return; }
   putBlock(cx, cy, kind);
 }
-canvas.addEventListener("pointerdown", (e) => {
-  if (state !== "play" || invOpen || swingActive()) return;
-  const s = selectedItem();
-  if (!s || !isPlaceable(s.kind)) return;
+function openTable() {
+  toggleInventory();
+  atTable = true;
+}
+// A table you can reach at this spot of the world (top or front of it)
+function tableAt(wx, wy) {
+  const cx = Math.floor(wx / BLOCK);
+  for (const cy of [Math.floor(wy / BLOCK), Math.floor((wy + WALL_H) / BLOCK)]) {
+    if (placed.get(cellKey(cx, cy)) !== "table") continue;
+    if (Math.hypot((cx + 0.5) * BLOCK - player.x, (cy + 0.5) * BLOCK - player.y - 18) < 150) return true;
+  }
+  return false;
+}
+let paint = null;                 // the finger that is building right now
+canvas.style.touchAction = "none";
+function touchWorld(e) {
   const b = canvas.getBoundingClientRect();
   const x = ((e.clientX - b.left) * VW) / b.width, y = ((e.clientY - b.top) * VH) / b.height;
-  if (y >= VH - SLOT - 30) return;                      // that is the item bar
-  placeAtTap(x + camera.x, y + camera.y, s.kind);
+  return { y, wx: x + camera.x, wy: y + camera.y };
+}
+canvas.addEventListener("pointerdown", (e) => {
+  if (state !== "play" || invOpen || swingActive()) return;
+  const t = touchWorld(e);
+  if (t.y >= VH - SLOT - 30) return;                      // that is the item bar
+  if (tableAt(t.wx, t.wy)) { openTable(); return; }
+  const s = selectedItem();
+  if (!s || !isPlaceable(s.kind)) return;
+  paint = { id: e.pointerId, kind: s.kind };
+  placeAtTap(t.wx, t.wy, s.kind);
 });
+// Slide your finger to build a whole row
+canvas.addEventListener("pointermove", (e) => {
+  if (!paint || e.pointerId !== paint.id || invOpen) return;
+  const s = selectedItem();
+  if (!s || s.kind !== paint.kind) { paint = null; return; }
+  const t = touchWorld(e);
+  const key = cellKey(Math.floor(t.wx / BLOCK), Math.floor(t.wy / BLOCK));
+  if (t.y < VH - SLOT - 30 && !mapFor(s.kind).has(key)) placeAtTap(t.wx, t.wy, s.kind);
+});
+["pointerup", "pointercancel"].forEach((n) => window.addEventListener(n, (e) => { if (paint && e.pointerId === paint.id) paint = null; }));
 
 // Placed blocks block the player (like trees and rocks do)
 const _blocked = blocked;
@@ -759,6 +805,8 @@ interact = function () {
   if (state !== "play" || invOpen) return;
   if (swingActive()) return;
   const s = selectedItem();
+  const near = pieceInReach();
+  if (near && placed.get(near.key) === "table" && !(s && s.kind === "axe")) { openTable(); return; }
   if (s && s.kind === "axe") {
     const pc = pieceInReach();
     if (pc) {                                                             // take a block back
@@ -828,7 +876,9 @@ function drawWall(cx, cy, kind, key, x, y) {
   ctx.imageSmoothingEnabled = false;
   // see through a wall that stands in front of you
   if (cy * BLOCK >= player.y + player.r && cy * BLOCK < player.y + 70 && Math.abs((cx + 0.5) * BLOCK - player.x) < 55) ctx.globalAlpha = 0.6;
-  if (kind === "door") {
+  if (kind === "table") {
+    ctx.drawImage(TABLE_IMG, x, y - WALL_H);
+  } else if (kind === "door") {
     const near = Math.hypot((cx + 0.5) * BLOCK - player.x, (cy + 0.5) * BLOCK - player.y - 18) < 75;
     ctx.drawImage(DOOR_IMG[near ? 1 : 0], x, y - WALL_H);
   } else {
